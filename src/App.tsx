@@ -4,8 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  lazy,
-  Suspense,
   type ChangeEvent,
   type FormEvent,
   type ReactNode,
@@ -53,8 +51,6 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { api, auth, notifications, ws } from '@appdeploy/client';
-
-const Hero3D = lazy(() => import('./components/Hero3D'));
 
 type UserInfo = {
   userId: string;
@@ -552,6 +548,7 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [headerScrolled, setHeaderScrolled] = useState(false);
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [liveReady, setLiveReady] = useState(false);
   const [liveEvent, setLiveEvent] = useState<LiveMessage | null>(null);
@@ -913,6 +910,13 @@ function App() {
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   }, [path]);
+
+  useEffect(() => {
+    const onScroll = () => setHeaderScrolled(window.scrollY > 8);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   useEffect(() => {
     const base = 'BidPH — Philippine Online Auction Marketplace';
@@ -1646,7 +1650,7 @@ function App() {
         </span>
       </div>
 
-      <header className="site-header">
+      <header className={'site-header' + (headerScrolled ? ' is-scrolled' : '')}>
         <div className="header-inner">
           <a href="#/home" className="brand-lockup" onClick={() => go('/home')}>
             <span className="brand-mark">
@@ -1663,7 +1667,7 @@ function App() {
             className={'main-nav' + (mobileMenu ? ' nav-open' : '')}
             aria-label="Primary"
           >
-            <a className={path === '/home' ? 'nav-active' : ''} href="#/home">
+            <a className={path === '/home' ? 'nav-active' : ''} href="#/home" aria-current={path === '/home' ? 'page' : undefined}>
               Home
             </a>
             <a
@@ -1676,14 +1680,8 @@ function App() {
             >
               Explore
             </a>
-            <a className={path === '/sell' ? 'nav-active' : ''} href="#/sell">
+            <a className={path === '/sell' ? 'nav-active' : ''} href="#/sell" aria-current={path === '/sell' ? 'page' : undefined}>
               Start selling
-            </a>
-            <a
-              className={path === '/how-it-works' ? 'nav-active' : ''}
-              href="#/how-it-works"
-            >
-              How it works
             </a>
           </nav>
 
@@ -1725,7 +1723,11 @@ function App() {
                   <button
                     className="header-icon notification-trigger"
                     onClick={() => setNotificationOpen(value => !value)}
-                    aria-label="Notifications"
+                    aria-label={
+                    unreadCount > 0
+                      ? 'Notifications, ' + unreadCount + ' unread'
+                      : 'Notifications'
+                  }
                     aria-expanded={notificationOpen}
                     aria-haspopup="true"
                     aria-controls="notification-popover"
@@ -1901,46 +1903,61 @@ function App() {
                 )}
               </div>
               <div className="hero-art">
-                <Suspense fallback={null}>
-                  <Hero3D />
-                </Suspense>
-                <div className="hero-art-orbit orbit-one" />
-                <div className="hero-art-orbit orbit-two" />
-                <div className="hero-art-stamp">
-                  <span>THE</span>
-                  <strong>
-                    GOOD
-                    <br />
-                    FINDS
-                  </strong>
-                  <small>
-                    ARE WORTH
-                    <br />
-                    THE WAIT.
-                  </small>
+                <div className="hero-status-badge hero-status-badge-top">
+                  <ShieldCheck size={13} /> Verified sellers
                 </div>
-                <div className="hero-ticket">
-                  <div className="ticket-top">
-                    <span>BIDPH / AUCTION CLUB</span>
-                    <span>PH—001</span>
-                  </div>
-                  <div className="ticket-symbol">
-                    <Gavel size={54} strokeWidth={1.25} />
-                  </div>
-                  <div className="ticket-line" />
-                  <div className="ticket-bottom">
-                    <strong>
-                      YOUR NEXT
-                      <br />
-                      GREAT FIND.
-                    </strong>
-                    <span>
-                      PLACE
-                      <br />
-                      YOUR BID ↗
-                    </span>
-                  </div>
+                <div className="hero-status-badge hero-status-badge-side">
+                  <Activity size={13} /> Bidding live
                 </div>
+                {endingSoon[0] ? (
+                  <button
+                    className="hero-feature-card"
+                    onClick={() => go('/auction/' + endingSoon[0].id)}
+                    aria-label={'View live auction: ' + endingSoon[0].title}
+                  >
+                    <div className="hero-feature-topline">
+                      <span><span className="live-dot" /> Live auction</span>
+                      <ArrowUpRight size={16} />
+                    </div>
+                    <div className="hero-feature-media">
+                      {endingSoon[0].images?.[0] ? (
+                        <img src={endingSoon[0].images[0]} alt="" />
+                      ) : (
+                        <div className="hero-feature-placeholder">
+                          <Gavel size={58} strokeWidth={1.2} />
+                        </div>
+                      )}
+                    </div>
+                    <div className="hero-feature-info">
+                      <div>
+                        <small>Current bid</small>
+                        <strong>{money(endingSoon[0].currentBid)}</strong>
+                      </div>
+                      <div>
+                        <small>Ends in</small>
+                        <strong><Countdown endAt={endingSoon[0].endAt} /></strong>
+                      </div>
+                    </div>
+                    <h3>{endingSoon[0].title}</h3>
+                  </button>
+                ) : (
+                  <div className="hero-feature-card hero-feature-card-empty">
+                    <div className="hero-feature-topline">
+                      <span><span className="live-dot" /> Live auction</span>
+                      <ArrowUpRight size={16} />
+                    </div>
+                    <div className="hero-feature-media">
+                      <div className="hero-feature-placeholder">
+                        <Gavel size={58} strokeWidth={1.2} />
+                      </div>
+                    </div>
+                    <div className="hero-feature-info">
+                      <div><small>Marketplace</small><strong>Good finds</strong></div>
+                      <div><small>Available</small><strong>Now</strong></div>
+                    </div>
+                    <h3>Discover something worth bidding on</h3>
+                  </div>
+                )}
                 <div className="hero-floating-note">
                   <Zap size={14} fill="currentColor" /> Every bid counts
                 </div>

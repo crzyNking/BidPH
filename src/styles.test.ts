@@ -35,3 +35,32 @@ describe('refine + polish + perf + a11y', () => {
     expect(app).toMatch(/alt=\{auction\.title\}/);
   });
 });
+
+describe('header refine', () => {
+  it('sticky header does not obscure focus/content (scroll-padding-top)', () => {
+    expect(css).toMatch(/scroll-padding-top:\s*\d+px/);
+  });
+  it('header icon buttons meet 44px touch target', () => {
+    expect(css).toMatch(/\.header-icon[^{]*\{[^}]*min-width:\s*44px/);
+    expect(css).toMatch(/\.header-icon[^{]*\{[^}]*min-height:\s*44px/);
+  });
+  it('mobile menu button meets 44px target', () => {
+    expect(css).toMatch(/\.mobile-menu-button[^{]*\{[^}]*min-(width|height):\s*44px/);
+  });
+  it('header search label does not wrap', () => {
+    expect(css).toMatch(/\.header-search\s*\{[^}]*white-space:\s*nowrap/);
+  });
+  it('scrolled header elevation state exists', () => {
+    expect(css).toMatch(/\.site-header\.is-scrolled/);
+  });
+  it('active nav is exposed to assistive tech', () => {
+    expect(app).toMatch(/aria-current=\{[^}]*'page'/);
+  });
+  it('notification trigger announces unread count', () => {
+    expect(app).toMatch(/unread/i);
+    expect(app).toMatch(/aria-label=\{[^}]*unreadCount/);
+  });
+  it('scroll state toggles is-scrolled class', () => {
+    expect(app).toMatch(/is-scrolled/);
+  });
+});
