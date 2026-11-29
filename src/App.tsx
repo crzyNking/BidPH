@@ -459,6 +459,9 @@ function AuctionCard({
   onOpen: (id: string) => void;
 }) {
   const time = useCountdown(auction.endAt);
+  const nextMin = auction.bidCount
+    ? auction.currentBid + auction.minIncrement
+    : auction.startingBid;
   return (
     <article
       className={
@@ -466,38 +469,54 @@ function AuctionCard({
         (time.urgent && !time.ended ? ' auction-ending-soon' : '')
       }
     >
-      <button
-        className="card-image-button"
-        onClick={() => onOpen(auction.id)}
-        aria-label={'Open ' + auction.title}
-      >
-        <ProductVisual auction={auction} />
-      </button>
-      <button
-        className={'watch-button' + (watched ? ' is-watched' : '')}
-        onClick={() => onWatch(auction.id)}
-        aria-label={watched ? 'Remove from watchlist' : 'Add to watchlist'}
-      >
-        <Heart size={17} fill={watched ? 'currentColor' : 'none'} />
-      </button>
-      <div className="auction-card-body">
-        <div className="card-meta">
-          <span>{auction.categoryName}</span>
-          <span>
-            {auction.bidCount} {auction.bidCount === 1 ? 'bid' : 'bids'}
+      <div className="card-media-wrap">
+        <button
+          className="card-image-button"
+          onClick={() => onOpen(auction.id)}
+          aria-label={'Open ' + auction.title}
+        >
+          <ProductVisual auction={auction} />
+        </button>
+        <div className="card-top-badges">
+          <span
+            className={
+              'card-live-pill' +
+              (time.urgent && !time.ended ? ' is-urgent' : '')
+            }
+          >
+            <span className="live-dot" />
+            {time.ended
+              ? 'Ended'
+              : time.urgent
+              ? 'Ending soon'
+              : `${auction.bidCount} ${auction.bidCount === 1 ? 'bid' : 'bids'}`}
           </span>
         </div>
+        <button
+          className={'watch-button' + (watched ? ' is-watched' : '')}
+          onClick={() => onWatch(auction.id)}
+          aria-label={watched ? 'Remove from watchlist' : 'Add to watchlist'}
+        >
+          <Heart size={16} fill={watched ? 'currentColor' : 'none'} />
+        </button>
+      </div>
+      <div className="auction-card-body">
         <button className="card-title" onClick={() => onOpen(auction.id)}>
           {auction.title}
         </button>
         <div className="card-price-row">
           <div>
-            <span className="eyebrow">Current bid</span>
+            <span className="eyebrow">
+              {auction.bidCount ? 'Current bid' : 'Starting bid'}
+            </span>
             <strong>{money(auction.currentBid)}</strong>
+            <small className="card-next-min">
+              {time.ended ? 'Final price' : `Next ${money(nextMin)}`}
+            </small>
           </div>
           <div className={'time-cell' + (time.urgent ? ' time-urgent' : '')}>
             <span className="eyebrow">
-              {time.urgent && !time.ended ? 'Ending soon' : 'Time left'}
+              {time.ended ? 'Status' : time.urgent ? 'Closing' : 'Time left'}
             </span>
             <strong className={time.ended ? 'time-ended' : ''}>
               {time.label}
@@ -506,11 +525,14 @@ function AuctionCard({
         </div>
         <div className="card-footer">
           <span className="seller-mini">
-            <Avatar name={auction.sellerName} size="small" />{' '}
-            {auction.sellerName}
+            <Avatar name={auction.sellerName} size="small" />
+            <span>{auction.sellerName}</span>
           </span>
-          <button className="text-action" onClick={() => onOpen(auction.id)}>
-            View <ArrowUpRight size={14} />
+          <button
+            className="card-bid-cta"
+            onClick={() => onOpen(auction.id)}
+          >
+            {time.ended ? 'Results' : 'Bid'} <ArrowUpRight size={13} />
           </button>
         </div>
       </div>
@@ -3062,6 +3084,19 @@ function App() {
                                         onChange={event =>
                                           setBidAmount(event.target.value)
                                         }
+                                        onKeyDown={event => {
+                                          if (
+                                            event.key === 'Enter' &&
+                                            !disabledBid &&
+                                            bidAmount &&
+                                            Number.isSafeInteger(Number(bidAmount)) &&
+                                            Number(bidAmount) >= minimum &&
+                                            Number(bidAmount) <= 1000000000
+                                          ) {
+                                            event.preventDefault();
+                                            requestBid(Number(bidAmount));
+                                          }
+                                        }}
                                         placeholder={String(minimum)}
                                         aria-label="Custom bid amount in pesos"
                                       />
@@ -5733,15 +5768,29 @@ function App() {
             aria-labelledby="onboarding-title"
             onSubmit={completeOnboarding}
           >
-            <div className="onboarding-mark">
-              <ShieldCheck size={19} />
+            <div className="onboarding-user-bar">
+              <div className="onboarding-user-info">
+                <Avatar
+                  name={profileName || user.name}
+                  image={user.picture}
+                  size="normal"
+                />
+                <div>
+                  <strong>{user.name || 'New member'}</strong>
+                  <small>{user.email}</small>
+                </div>
+              </div>
+              <span className="onboarding-step-pill">Account setup</span>
             </div>
-            <span className="onboarding-kicker">Complete your profile</span>
-            <h2 id="onboarding-title">Let’s make bidding safer</h2>
-            <p>
-              Add a few verified details so buyers and sellers know who they
-              are dealing with.
-            </p>
+
+            <div className="onboarding-header">
+              <h2 id="onboarding-title">Complete your profile</h2>
+              <p>
+                Verify your contact details so winning bidders and sellers can
+                coordinate handovers safely.
+              </p>
+            </div>
+
             <label className="field-label">
               Display name
               <input
@@ -5750,12 +5799,14 @@ function App() {
                   setProfileName(event.target.value);
                   setOnboardingError('');
                 }}
+                placeholder="Your full name or handle"
                 minLength={2}
                 maxLength={60}
                 required
                 autoComplete="name"
               />
             </label>
+
             <div className="onboarding-grid">
               <label className="field-label">
                 Mobile number
@@ -5779,6 +5830,7 @@ function App() {
                     setOnboardingCity(event.target.value);
                     setOnboardingError('');
                   }}
+                  placeholder="e.g. Quezon City"
                   minLength={2}
                   maxLength={80}
                   required
@@ -5786,6 +5838,29 @@ function App() {
                 />
               </label>
             </div>
+
+            <div className="onboarding-city-chips" aria-label="Quick city selection">
+              {['Metro Manila', 'Quezon City', 'Makati', 'Cebu City', 'Davao City'].map(
+                city => (
+                  <button
+                    key={city}
+                    type="button"
+                    className={
+                      onboardingCity.toLowerCase() === city.toLowerCase()
+                        ? 'active'
+                        : ''
+                    }
+                    onClick={() => {
+                      setOnboardingCity(city);
+                      setOnboardingError('');
+                    }}
+                  >
+                    {city}
+                  </button>
+                )
+              )}
+            </div>
+
             <div className="onboarding-roles" role="radiogroup" aria-label="Account type">
               <button
                 type="button"
@@ -5794,8 +5869,11 @@ function App() {
                 className={onboardingRole === 'buyer' ? 'selected' : ''}
                 onClick={() => setOnboardingRole('buyer')}
               >
+                <span className="role-icon">
+                  <Gavel size={16} />
+                </span>
                 <strong>I want to bid</strong>
-                <span>Buyer account</span>
+                <span>Bid on live auctions &amp; save lots</span>
               </button>
               <button
                 type="button"
@@ -5804,23 +5882,38 @@ function App() {
                 className={onboardingRole === 'seller' ? 'selected' : ''}
                 onClick={() => setOnboardingRole('seller')}
               >
+                <span className="role-icon">
+                  <Store size={16} />
+                </span>
                 <strong>I want to sell</strong>
-                <span>Buyer & seller account</span>
+                <span>List items &amp; manage auctions</span>
               </button>
             </div>
+
             {onboardingError && (
               <p className="onboarding-error" role="alert">
                 {onboardingError}
               </p>
             )}
-            <button
-              className="button button-primary onboarding-submit"
-              type="submit"
-              disabled={onboardingBusy}
-            >
-              {onboardingBusy ? 'Saving profile…' : 'Complete setup'}
-              {!onboardingBusy && <ArrowRight size={16} />}
-            </button>
+
+            <div className="onboarding-actions">
+              <button
+                type="button"
+                className="button button-quiet"
+                onClick={() => void signOut()}
+                disabled={onboardingBusy}
+              >
+                Sign out
+              </button>
+              <button
+                className="button button-primary onboarding-submit"
+                type="submit"
+                disabled={onboardingBusy}
+              >
+                {onboardingBusy ? 'Saving profile…' : 'Save & continue'}
+                {!onboardingBusy && <ArrowRight size={16} />}
+              </button>
+            </div>
           </form>
         </div>
       )}
@@ -5904,18 +5997,24 @@ function App() {
           >
             <div className="signin-modal-head">
               <div>
-                <span className="section-kicker">
-                  <span /> BIDPH ACCOUNT
-                </span>
+                <div className="signin-brand-row">
+                  <span className="brand-mark brand-mark-sm">
+                    <Gavel size={15} strokeWidth={2.5} />
+                  </span>
+                  <span className="brand-word brand-word-sm">
+                    bid<span>ph</span>
+                    <i>.</i>
+                  </span>
+                </div>
                 <h2 id="signin-modal-title">
                   {signInMode === 'signup'
                     ? 'Create your BidPH account'
-                    : 'Welcome back to BidPH'}
+                    : 'Sign in to BidPH'}
                 </h2>
                 <p>
                   {signInMode === 'signup'
                     ? 'Join live Philippine auctions as a verified buyer or seller.'
-                    : 'Bid on live lots, get instant outbid alerts, and manage listings.'}
+                    : 'Bid on live lots, get outbid alerts, and message sellers.'}
                 </p>
               </div>
               <button
@@ -6081,12 +6180,17 @@ function App() {
               >
                 <Mail size={16} />
                 {signInBusy
-                  ? 'Signing in…'
+                  ? 'Sending link…'
                   : signInMode === 'signup'
-                  ? 'Create account & sign in'
-                  : 'Sign in with email'}
+                  ? 'Create account with email'
+                  : 'Send sign-in link'}
               </button>
             </form>
+
+            <div className="signin-trust-foot">
+              <span><ShieldCheck size={13} /> Google OAuth &amp; Magic Link</span>
+              <span><Timer size={13} /> 60s anti-snipe</span>
+            </div>
 
             {isDemoMode && (
               <div className="signin-personas">
