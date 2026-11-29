@@ -1,0 +1,14 @@
+{
+  "methods": ["google", "email"],
+  "headline": "Welcome to BidPH",
+  "subtitle": "Sign in to bid, sell and follow your favourite finds.",
+  "style": {
+    "mode": "light",
+    "accentColor": "#2257ee",
+    "backgroundColor": "#f7f9fc",
+    "panelColor": "#ffffff",
+    "textColor": "#101d36",
+    "fontFamily": "DM Sans, sans-serif",
+    "borderRadius": 12
+  }
+}

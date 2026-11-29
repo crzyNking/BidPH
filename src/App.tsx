@@ -1,0 +1,4984 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  lazy,
+  Suspense,
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Bell,
+  CalendarDays,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Command,
+  Eye,
+  Gavel,
+  Heart,
+  ImagePlus,
+  Loader2,
+  LogOut,
+  Menu,
+  Package,
+  Pencil,
+  Plus,
+  Search,
+  SearchX,
+  Share2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Star,
+  Store,
+  Tag,
+  Trash2,
+  Trophy,
+  UploadCloud,
+  User,
+  X,
+  Zap,
+  ZoomIn,
+} from 'lucide-react';
+import { api, auth, notifications, ws } from '@appdeploy/client';
+
+const Hero3D = lazy(() => import('./components/Hero3D'));
+
+type UserInfo = {
+  userId: string;
+  email: string;
+  name: string;
+  picture?: string;
+};
+type Profile = {
+  id: string;
+  name: string;
+  email: string;
+  avatarUrl?: string;
+  accountType: 'buyer' | 'seller';
+  isSuspended: boolean;
+  ratingSum: number;
+  ratingCount: number;
+  createdAt: number;
+};
+type Category = { id: string; name: string; active: boolean };
+type Auction = {
+  id: string;
+  title: string;
+  description: string;
+  categoryId: string;
+  categoryName: string;
+  images?: string[];
+  imagePaths?: string[];
+  sellerId: string;
+  sellerName: string;
+  startingBid: number;
+  minIncrement: number;
+  currentBid: number;
+  highestBidderId: string | null;
+  highestBidderName: string | null;
+  bidCount: number;
+  durationDays: number;
+  startsAt: number | null;
+  endAt: number | null;
+  status: 'pending' | 'active' | 'ended' | 'rejected' | 'removed';
+  createdAt: number;
+  updatedAt: number;
+  winnerId?: string | null;
+  winnerName?: string | null;
+};
+type Bid = {
+  id: string;
+  auctionId: string;
+  bidderId: string;
+  bidderName: string;
+  amount: number;
+  createdAt: number;
+  auctionTitle?: string;
+  auctionImage?: string;
+  auctionStatus?: string;
+  categoryName?: string;
+  endAt?: number | null;
+};
+type SellerFeedback = {
+  id: string;
+  rating: number;
+  comment: string;
+  createdAt: number;
+  auctionTitle: string;
+};
+type SellerProfile = {
+  id: string;
+  name: string;
+  avatarUrl?: string;
+  ratingAverage: number | null;
+  ratingCount: number;
+  completedSales: number;
+  activeListings?: number;
+  memberSince: number;
+  listings: Auction[];
+  feedback: SellerFeedback[];
+};
+type SellerSummary = {
+  id: string;
+  name: string;
+  avatarUrl?: string;
+  ratingAverage: number | null;
+  ratingCount: number;
+  memberSince?: number;
+};
+type Notice = {
+  id: string;
+  title: string;
+  message: string;
+  type: string;
+  auctionId?: string;
+  read: boolean;
+  createdAt: number;
+};
+type Session = {
+  user: UserInfo;
+  profile: Profile;
+  staffRole: { role: string } | null;
+  isAdmin: boolean;
+};
+type LiveMessage = {
+  type?: string;
+  payload?: {
+    entity_type?: string;
+    entity_id?: string;
+    data?: Record<string, unknown>;
+  };
+};
+type UploadedImage = { path: string; previewUrl: string; name: string };
+
+const money = (value: number) =>
+  new Intl.NumberFormat('en-PH', {
+    style: 'currency',
+    currency: 'PHP',
+    maximumFractionDigits: 0,
+  }).format(value || 0);
+
+const compactDate = (value: number) =>
+  new Intl.DateTimeFormat('en-PH', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(value);
+
+const timeSince = (value: number) => {
+  const minutes = Math.max(1, Math.floor((Date.now() - value) / 60000));
+  if (minutes < 60) return minutes + 'm ago';
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + 'h ago';
+  return Math.floor(hours / 24) + 'd ago';
+};
+
+const initials = (name: string) =>
+  name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(part => part[0] || '')
+    .join('')
+    .toUpperCase();
+
+function getError(error: unknown) {
+  const value = error as {
+    response?: {
+      data?: { error?: string; message?: string; minimumBid?: number };
+    };
+    message?: string;
+  };
+  return (
+    value?.response?.data?.error ||
+    value?.response?.data?.message ||
+    value?.message ||
+    'Something went wrong. Please try again.'
+  );
+}
+
+function useCountdown(endAt?: number | null) {
+  const [remaining, setRemaining] = useState(() =>
+    Math.max(0, (endAt || 0) - Date.now())
+  );
+  useEffect(() => {
+    if (!endAt) return;
+    const update = () => setRemaining(Math.max(0, endAt - Date.now()));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [endAt]);
+  const seconds = Math.floor(remaining / 1000);
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const secs = seconds % 60;
+  return {
+    ended: remaining <= 0,
+    urgent: remaining > 0 && remaining <= 3600000,
+    critical: remaining > 0 && remaining <= 300000,
+    label:
+      days > 0
+        ? days + 'd ' + hours + 'h'
+        : hours > 0
+          ? hours + 'h ' + minutes + 'm'
+          : minutes + 'm ' + secs + 's',
+  };
+}
+
+function Countdown({ endAt }: { endAt?: number | null }) {
+  const time = useCountdown(endAt);
+  if (!endAt) return <span className="muted">Starts after approval</span>;
+  if (time.ended) return <span className="time-ended">Auction ended</span>;
+  return (
+    <span
+      className={
+        'countdown-value' +
+        (time.urgent ? ' countdown-urgent' : '') +
+        (time.critical ? ' countdown-critical' : '')
+      }
+    >
+      <Clock3 size={14} /> {time.label}
+    </span>
+  );
+}
+
+const fullDate = (value: number) =>
+  new Intl.DateTimeFormat('en-PH', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(value);
+
+const PRICE_BANDS = [
+  { id: 'all', label: 'Any price', min: 0, max: 0 },
+  { id: 'under-1000', label: 'Under ₱1,000', min: 0, max: 999 },
+  { id: '1000-5000', label: '₱1,000 – ₱5,000', min: 1000, max: 5000 },
+  { id: '5000-20000', label: '₱5,000 – ₱20,000', min: 5000, max: 20000 },
+  { id: 'over-20000', label: '₱20,000 and up', min: 20000, max: 0 },
+];
+
+const isEditableAuction = (auction: Auction, userId?: string) =>
+  Boolean(
+    userId &&
+      auction.sellerId === userId &&
+      ['pending', 'active'].includes(auction.status) &&
+      auction.bidCount === 0
+  );
+
+function StarRating({
+  value,
+  count,
+  size = 13,
+}: {
+  value: number | null;
+  count?: number;
+  size?: number;
+}) {
+  const filled = Math.round(value || 0);
+  return (
+    <span className="star-rating" aria-label={value ? value.toFixed(1) + ' out of 5 stars' : 'No ratings yet'}>
+      <span className="star-rating-icons" aria-hidden="true">
+        {[1, 2, 3, 4, 5].map(star => (
+          <Star
+            key={star}
+            size={size}
+            fill={star <= filled ? 'currentColor' : 'none'}
+            className={star <= filled ? 'star-filled' : 'star-empty'}
+          />
+        ))}
+      </span>
+      {value ? <strong>{value.toFixed(1)}</strong> : <span>New seller</span>}
+      {typeof count === 'number' && count > 0 && (
+        <small>
+          ({count} {count === 1 ? 'rating' : 'ratings'})
+        </small>
+      )}
+    </span>
+  );
+}
+
+function AuctionCardSkeleton() {
+  return (
+    <article className="auction-card skeleton-card" aria-hidden="true">
+      <div className="skeleton-block skeleton-visual" />
+      <div className="auction-card-body">
+        <div className="skeleton-block skeleton-line skeleton-line-short" />
+        <div className="skeleton-block skeleton-line" />
+        <div className="skeleton-block skeleton-line skeleton-line-medium" />
+        <div className="skeleton-footer">
+          <div className="skeleton-block skeleton-line skeleton-line-short" />
+          <div className="skeleton-block skeleton-line skeleton-line-short" />
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel: string;
+  busy?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    window.setTimeout(() => cancelRef.current?.focus(), 40);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onCancel]);
+  if (!open) return null;
+  return (
+    <div className="confirm-overlay" role="presentation" onMouseDown={onCancel}>
+      <div
+        className="confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-dialog-title"
+        onMouseDown={event => event.stopPropagation()}
+      >
+        <span className="confirm-icon">
+          <AlertTriangle size={19} />
+        </span>
+        <h2 id="confirm-dialog-title">{title}</h2>
+        <p>{message}</p>
+        <div className="confirm-actions">
+          <button
+            ref={cancelRef}
+            className="button button-outline"
+            onClick={onCancel}
+            disabled={busy}
+          >
+            Keep listing
+          </button>
+          <button
+            className="button button-danger"
+            onClick={onConfirm}
+            disabled={busy}
+          >
+            {busy ? 'Working…' : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Avatar({
+  name,
+  image,
+  size = 'normal',
+}: {
+  name: string;
+  image?: string;
+  size?: 'small' | 'normal' | 'large';
+}) {
+  return (
+    <span className={'avatar avatar-' + size}>
+      {image ? <img src={image} alt="" /> : initials(name || 'BidPH')}
+    </span>
+  );
+}
+
+function ProductVisual({
+  auction,
+  large = false,
+}: {
+  auction: Auction;
+  large?: boolean;
+}) {
+  const image = auction.images?.[0];
+  return (
+    <div className={'product-visual' + (large ? ' product-visual-large' : '')}>
+      {image ? (
+        <img src={image} alt={auction.title} loading="lazy" />
+      ) : (
+        <div className="product-placeholder">
+          <Package size={large ? 52 : 36} strokeWidth={1.25} />
+          <span>{auction.categoryName || 'BidPH listing'}</span>
+        </div>
+      )}
+      <span className="visual-category">{auction.categoryName}</span>
+    </div>
+  );
+}
+
+function AuctionCard({
+  auction,
+  watched,
+  onWatch,
+  onOpen,
+}: {
+  auction: Auction;
+  watched: boolean;
+  onWatch: (id: string) => void;
+  onOpen: (id: string) => void;
+}) {
+  const time = useCountdown(auction.endAt);
+  return (
+    <article
+      className={
+        'auction-card' +
+        (time.urgent && !time.ended ? ' auction-ending-soon' : '')
+      }
+    >
+      <button
+        className="card-image-button"
+        onClick={() => onOpen(auction.id)}
+        aria-label={'Open ' + auction.title}
+      >
+        <ProductVisual auction={auction} />
+      </button>
+      <button
+        className={'watch-button' + (watched ? ' is-watched' : '')}
+        onClick={() => onWatch(auction.id)}
+        aria-label={watched ? 'Remove from watchlist' : 'Add to watchlist'}
+      >
+        <Heart size={17} fill={watched ? 'currentColor' : 'none'} />
+      </button>
+      <div className="auction-card-body">
+        <div className="card-meta">
+          <span>{auction.categoryName}</span>
+          <span>
+            {auction.bidCount} {auction.bidCount === 1 ? 'bid' : 'bids'}
+          </span>
+        </div>
+        <button className="card-title" onClick={() => onOpen(auction.id)}>
+          {auction.title}
+        </button>
+        <div className="card-price-row">
+          <div>
+            <span className="eyebrow">Current bid</span>
+            <strong>{money(auction.currentBid)}</strong>
+          </div>
+          <div className={'time-cell' + (time.urgent ? ' time-urgent' : '')}>
+            <span className="eyebrow">
+              {time.urgent && !time.ended ? 'Ending soon' : 'Time left'}
+            </span>
+            <strong className={time.ended ? 'time-ended' : ''}>
+              {time.label}
+            </strong>
+          </div>
+        </div>
+        <div className="card-footer">
+          <span className="seller-mini">
+            <Avatar name={auction.sellerName} size="small" />{' '}
+            {auction.sellerName}
+          </span>
+          <button className="text-action" onClick={() => onOpen(auction.id)}>
+            View <ArrowUpRight size={14} />
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function EmptyState({
+  icon,
+  title,
+  text,
+  action,
+  onAction,
+}: {
+  icon: ReactNode;
+  title: string;
+  text: string;
+  action?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <div className="empty-state">
+      <span className="empty-icon">{icon}</span>
+      <h3>{title}</h3>
+      <p>{text}</p>
+      {action && onAction && (
+        <button className="button button-primary" onClick={onAction}>
+          {action}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function App() {
+  const [route, setRoute] = useState(window.location.hash || '#/home');
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [auctions, setAuctions] = useState<Auction[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [selectedAuction, setSelectedAuction] = useState<Auction | null>(null);
+  const [sellerInfo, setSellerInfo] = useState<SellerSummary | null>(null);
+  const [bidHistory, setBidHistory] = useState<Bid[]>([]);
+  const [watchlistAuctions, setWatchlistAuctions] = useState<Auction[]>([]);
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [myListings, setMyListings] = useState<Auction[]>([]);
+  const [myBids, setMyBids] = useState<Bid[]>([]);
+  const [myWins, setMyWins] = useState<Auction[]>([]);
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [sort, setSort] = useState('ending');
+  const [priceBand, setPriceBand] = useState('all');
+  const [toast, setToast] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const [notificationOpen, setNotificationOpen] = useState(false);
+  const [liveReady, setLiveReady] = useState(false);
+  const [liveEvent, setLiveEvent] = useState<LiveMessage | null>(null);
+  const [connectionRetry, setConnectionRetry] = useState(0);
+  const [adminOverview, setAdminOverview] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
+  const [adminAuctions, setAdminAuctions] = useState<Auction[]>([]);
+  const [adminUsers, setAdminUsers] = useState<Profile[]>([]);
+  const [adminReports, setAdminReports] = useState<Record<string, unknown>[]>(
+    []
+  );
+  const [adminDisputes, setAdminDisputes] = useState<Record<string, unknown>[]>(
+    []
+  );
+  const [auditLogs, setAuditLogs] = useState<Record<string, unknown>[]>([]);
+  const [adminTab, setAdminTab] = useState('overview');
+  const [categoryName, setCategoryName] = useState('');
+  const [bidAmount, setBidAmount] = useState('');
+  const [customBidOpen, setCustomBidOpen] = useState(false);
+  const [profileName, setProfileName] = useState('');
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [form, setForm] = useState({
+    title: '',
+    description: '',
+    categoryId: '',
+    startingBid: '500',
+    minIncrement: '50',
+    durationDays: '7',
+  });
+  const [images, setImages] = useState<UploadedImage[]>([]);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [reportReason, setReportReason] = useState(
+    'Misleading or inaccurate description'
+  );
+  const [reportDetails, setReportDetails] = useState('');
+  const [disputeReason, setDisputeReason] = useState('');
+  const [disputeDetails, setDisputeDetails] = useState('');
+  const [feedbackRating, setFeedbackRating] = useState(5);
+  const [feedbackComment, setFeedbackComment] = useState('');
+  const [dashboardTab, setDashboardTab] = useState('listings');
+  const [accountTab, setAccountTab] = useState('profile');
+  const [busyAction, setBusyAction] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [globalResults, setGlobalResults] = useState<Auction[]>([]);
+  const [globalLoading, setGlobalLoading] = useState(false);
+  const [globalActive, setGlobalActive] = useState(0);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    try {
+      const stored = JSON.parse(
+        window.localStorage.getItem('bidph:recent-searches') || '[]'
+      );
+      return Array.isArray(stored) ? stored.slice(0, 5) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [sellerProfile, setSellerProfile] = useState<SellerProfile | null>(
+    null
+  );
+  const [sellerProfileLoading, setSellerProfileLoading] = useState(false);
+  const [sellerTab, setSellerTab] = useState('active');
+  const [editAuction, setEditAuction] = useState<Auction | null>(null);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editForm, setEditForm] = useState({
+    title: '',
+    description: '',
+    minIncrement: '50',
+  });
+  const [editImages, setEditImages] = useState<UploadedImage[]>([]);
+  const [editUploading, setEditUploading] = useState(false);
+  const [withdrawTarget, setWithdrawTarget] = useState<Auction | null>(null);
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [liveBidNotice, setLiveBidNotice] = useState<{
+    amount: number;
+    name: string;
+    at: number;
+  } | null>(null);
+  const connectionRef = useRef<ReturnType<typeof ws.connect> | null>(null);
+  const connectionIdRef = useRef<string | null>(null);
+  const paletteInputRef = useRef<HTMLInputElement | null>(null);
+  const activeAuctionId = route.startsWith('#/auction/')
+    ? route.split('/')[2]
+    : '';
+  const activeSellerId = route.startsWith('#/seller-profile/')
+    ? route.split('/')[2]
+    : '';
+  const activeEditId = route.startsWith('#/seller/edit/')
+    ? route.split('/')[3]
+    : '';
+  const watchIds = useMemo(
+    () => watchlistAuctions.map(item => item.id),
+    [watchlistAuctions]
+  );
+
+  const path = route.replace(/^#/, '') || '/home';
+
+  const toastMessage = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(''), 3600);
+  }, []);
+
+  const go = useCallback((target: string) => {
+    window.location.hash = target;
+    setMobileMenu(false);
+    setNotificationOpen(false);
+    setSearchOpen(false);
+  }, []);
+
+  const loadAuctions = useCallback(
+    async (query = '') => {
+      setLoading(true);
+      try {
+        const band =
+          PRICE_BANDS.find(item => item.id === priceBand) || PRICE_BANDS[0];
+        const response = await api.get('/api/auctions', {
+          params: {
+            q: query,
+            category: categoryFilter === 'all' ? '' : categoryFilter,
+            sort,
+            status: 'active',
+            minPrice: band.min || '',
+            maxPrice: band.max || '',
+          },
+        });
+        setAuctions(response.data as Auction[]);
+      } catch (error) {
+        toastMessage(getError(error));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [categoryFilter, priceBand, sort, toastMessage]
+  );
+
+  const loadDetail = useCallback(
+    async (id: string) => {
+      if (!id) return;
+      setDetailLoading(true);
+      try {
+        const [detail, bids] = await Promise.all([
+          api.get('/api/auctions/' + id),
+          api.get('/api/auctions/' + id + '/bids'),
+        ]);
+        setSelectedAuction(detail.data.auction as Auction);
+        setSellerInfo(detail.data.seller);
+        setBidHistory(bids.data as Bid[]);
+        setBidAmount('');
+        setActiveImageIndex(0);
+        setLightboxIndex(null);
+        setLiveBidNotice(null);
+      } catch (error) {
+        setSelectedAuction(null);
+        toastMessage(getError(error));
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [toastMessage]
+  );
+
+  const loadCategories = useCallback(async () => {
+    try {
+      const response = await api.get('/api/categories');
+      setCategories(response.data as Category[]);
+      setForm(current => ({
+        ...current,
+        categoryId: current.categoryId || response.data?.[0]?.id || '',
+      }));
+    } catch (error) {
+      toastMessage(getError(error));
+    }
+  }, [toastMessage]);
+
+  const loadNotifications = useCallback(async () => {
+    if (!user) return;
+    try {
+      const response = await api.get('/api/me/notifications');
+      setNotices(response.data as Notice[]);
+    } catch {
+      // The rest of the account remains usable if notification history is temporarily unavailable.
+    }
+  }, [user]);
+
+  const loadBuyerSellerData = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [listings, bids, wins, watchlist] = await Promise.all([
+        api.get('/api/me/listings'),
+        api.get('/api/me/bids'),
+        api.get('/api/me/wins'),
+        api.get('/api/me/watchlist'),
+      ]);
+      setMyListings(listings.data as Auction[]);
+      setMyBids(bids.data as Bid[]);
+      setMyWins(wins.data as Auction[]);
+      setWatchlistAuctions(watchlist.data as Auction[]);
+    } catch (error) {
+      toastMessage(getError(error));
+    }
+  }, [user, toastMessage]);
+
+  const loadAdminData = useCallback(async () => {
+    if (!session?.isAdmin) return;
+    try {
+      const [overview, listings, users, reports, disputes, logs] =
+        await Promise.all([
+          api.get('/api/admin/overview'),
+          api.get('/api/admin/auctions'),
+          api.get('/api/admin/users'),
+          api.get('/api/admin/reports'),
+          api.get('/api/admin/disputes'),
+          api.get('/api/admin/audit-logs'),
+        ]);
+      setAdminOverview(overview.data);
+      setAdminAuctions(listings.data as Auction[]);
+      setAdminUsers(users.data as Profile[]);
+      setAdminReports(reports.data as Record<string, unknown>[]);
+      setAdminDisputes(disputes.data as Record<string, unknown>[]);
+      setAuditLogs(logs.data as Record<string, unknown>[]);
+    } catch (error) {
+      toastMessage(getError(error));
+    }
+  }, [session, toastMessage]);
+
+  useEffect(() => {
+    const onHashChange = () => setRoute(window.location.hash || '#/home');
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const restore = async () => {
+      try {
+        const restored = await auth.getUser();
+        if (cancelled) return;
+        if (restored) {
+          const response = await api.get('/api/session');
+          if (cancelled) return;
+          setUser({
+            userId: restored.userId,
+            email: restored.email || '',
+            name: response.data.profile.name,
+            picture: response.data.profile.avatarUrl || restored.picture,
+          });
+          setSession(response.data as Session);
+          setProfileName(response.data.profile.name || '');
+        }
+      } catch (error) {
+        if (!cancelled) toastMessage(getError(error));
+      } finally {
+        if (!cancelled) setAuthLoading(false);
+      }
+    };
+    void restore();
+    return () => {
+      cancelled = true;
+    };
+  }, [toastMessage]);
+
+  useEffect(() => {
+    void loadCategories();
+    void loadAuctions();
+  }, [loadCategories, loadAuctions]);
+
+  useEffect(() => {
+    if (!user) return;
+    void loadBuyerSellerData();
+    void loadNotifications();
+  }, [user, loadBuyerSellerData, loadNotifications]);
+
+  useEffect(() => {
+    if (activeAuctionId) void loadDetail(activeAuctionId);
+    else {
+      setSelectedAuction(null);
+      setSellerInfo(null);
+      setBidHistory([]);
+    }
+  }, [activeAuctionId, loadDetail]);
+
+  useEffect(() => {
+    if (path === '/admin' && session?.isAdmin) void loadAdminData();
+  }, [path, session, loadAdminData]);
+
+  useEffect(() => {
+    if (!activeSellerId) {
+      setSellerProfile(null);
+      return;
+    }
+    let cancelled = false;
+    setSellerProfileLoading(true);
+    api
+      .get('/api/sellers/' + activeSellerId)
+      .then(response => {
+        if (!cancelled) setSellerProfile(response.data as SellerProfile);
+      })
+      .catch(error => {
+        if (!cancelled) {
+          setSellerProfile(null);
+          toastMessage(getError(error));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSellerProfileLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSellerId, toastMessage]);
+
+  useEffect(() => {
+    if (!activeEditId) {
+      setEditAuction(null);
+      setEditImages([]);
+      return;
+    }
+    let cancelled = false;
+    setEditLoading(true);
+    api
+      .get('/api/auctions/' + activeEditId)
+      .then(response => {
+        if (cancelled) return;
+        const auction = response.data.auction as Auction;
+        setEditAuction(auction);
+        setEditForm({
+          title: auction.title,
+          description: auction.description,
+          minIncrement: String(auction.minIncrement),
+        });
+        const paths = auction.imagePaths || [];
+        const previews = auction.images || [];
+        setEditImages(
+          paths.map((path, index) => ({
+            path,
+            previewUrl: previews[index] || '',
+            name: 'Current photo ' + (index + 1),
+          }))
+        );
+      })
+      .catch(error => {
+        if (!cancelled) {
+          setEditAuction(null);
+          toastMessage(getError(error));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setEditLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeEditId, toastMessage]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [path]);
+
+  useEffect(() => {
+    const base = 'BidPH — Philippine Online Auction Marketplace';
+    if (path.startsWith('/auction/') && selectedAuction) {
+      document.title = selectedAuction.title + ' — BidPH';
+    } else if (path.startsWith('/seller/edit/')) {
+      document.title =
+        (editAuction ? 'Edit ' + editAuction.title : 'Edit listing') + ' — BidPH';
+    } else if (path.startsWith('/seller-profile/') && sellerProfile) {
+      document.title = sellerProfile.name + ' — BidPH seller';
+    } else {
+      const titles: Record<string, string> = {
+        '/home': base,
+        '/explore': 'Explore live auctions — BidPH',
+        '/sell': 'Start selling — BidPH',
+        '/seller': 'Seller studio — BidPH',
+        '/account': 'Your account — BidPH',
+        '/admin': 'Admin control room — BidPH',
+        '/how-it-works': 'How BidPH works — BidPH',
+      };
+      document.title = titles[path] || base;
+    }
+  }, [path, selectedAuction, sellerProfile, editAuction]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setSearchOpen(true);
+      } else if (event.key === '/' && !typing && !searchOpen) {
+        event.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [searchOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    setGlobalQuery('');
+    setGlobalResults([]);
+    setGlobalActive(0);
+    const timer = window.setTimeout(() => paletteInputRef.current?.focus(), 60);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSearchOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [searchOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const query = globalQuery.trim();
+    if (!query) {
+      setGlobalResults([]);
+      setGlobalLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setGlobalLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await api.get('/api/auctions', {
+          params: { q: query, status: 'active', sort: 'ending' },
+        });
+        if (!cancelled) {
+          setGlobalResults(response.data as Auction[]);
+          setGlobalActive(0);
+        }
+      } catch {
+        if (!cancelled) setGlobalResults([]);
+      } finally {
+        if (!cancelled) setGlobalLoading(false);
+      }
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [globalQuery, searchOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    document
+      .getElementById('palette-result-' + globalActive)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [globalActive, searchOpen]);
+
+  useEffect(() => {
+    if (!notificationOpen) return;
+    const onPointer = (event: MouseEvent) => {
+      if (!(event.target as Element).closest('.notification-wrap')) {
+        setNotificationOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNotificationOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [notificationOpen]);
+
+  useEffect(() => {
+    if (!mobileMenu) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileMenu(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileMenu]);
+
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    const onKey = (event: KeyboardEvent) => {
+      const images = selectedAuction?.images || [];
+      if (event.key === 'Escape') setLightboxIndex(null);
+      else if (event.key === 'ArrowRight' && images.length > 1) {
+        setLightboxIndex(current =>
+          current === null ? 0 : (current + 1) % images.length
+        );
+      } else if (event.key === 'ArrowLeft' && images.length > 1) {
+        setLightboxIndex(current =>
+          current === null
+            ? 0
+            : (current - 1 + images.length) % images.length
+        );
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [lightboxIndex, selectedAuction]);
+
+  useEffect(() => {
+    if (!liveBidNotice) return;
+    const timer = window.setTimeout(() => setLiveBidNotice(null), 5200);
+    return () => window.clearTimeout(timer);
+  }, [liveBidNotice]);
+
+  useEffect(() => {
+    if (!user) {
+      setLiveReady(false);
+      connectionIdRef.current = null;
+      return;
+    }
+    const connection = ws.connect({ readyTimeoutMs: 20000 });
+    connectionRef.current = connection;
+    connection.onMessage(message => setLiveEvent(message as LiveMessage));
+    connection.onClose(() => setLiveReady(false));
+    connection.onError(() => setLiveReady(false));
+    connection.ready
+      .then(() => {
+        connectionIdRef.current = connection.connectionId;
+        setLiveReady(Boolean(connection.connectionId));
+      })
+      .catch(() => {
+        setLiveReady(false);
+      });
+    return () => {
+      connection.disconnect();
+      connectionRef.current = null;
+      connectionIdRef.current = null;
+      setLiveReady(false);
+    };
+  }, [user?.userId, connectionRetry]);
+
+  useEffect(() => {
+    if (!activeAuctionId || !liveReady || !connectionIdRef.current) return;
+    const connectionId = connectionIdRef.current;
+    void api
+      .post('/api/subscriptions', {
+        entity_type: 'auction',
+        entity_id: activeAuctionId,
+        connection_id: connectionId,
+      })
+      .catch(() => setLiveReady(false));
+    return () => {
+      void api
+        .post('/api/subscriptions/remove', {
+          entity_type: 'auction',
+          entity_id: activeAuctionId,
+          connection_id: connectionId,
+        })
+        .catch(() => undefined);
+    };
+  }, [activeAuctionId, liveReady]);
+
+  useEffect(() => {
+    if (
+      liveEvent?.type === 'entity.update' &&
+      liveEvent.payload?.entity_type === 'auction' &&
+      liveEvent.payload.entity_id
+    ) {
+      const id = liveEvent.payload.entity_id;
+      const data = liveEvent.payload.data as {
+        currentBid?: number;
+        highestBidderName?: string;
+        highestBidderId?: string;
+        status?: string;
+      };
+      if (
+        id === activeAuctionId &&
+        data?.currentBid &&
+        data.highestBidderId !== user?.userId
+      ) {
+        setLiveBidNotice({
+          amount: data.currentBid,
+          name: data.highestBidderName || 'Another bidder',
+          at: Date.now(),
+        });
+      }
+      void loadAuctions(search);
+      if (id === activeAuctionId) void loadDetail(id);
+    }
+  }, [liveEvent, activeAuctionId, loadAuctions, loadDetail, search, user?.userId]);
+
+  useEffect(() => {
+    const off = notifications.onMessage(() => {
+      void loadNotifications();
+    });
+    return () => off();
+  }, [loadNotifications]);
+
+  useEffect(() => {
+    if (search.trim() && path === '/explore') {
+      const timer = window.setTimeout(() => void loadAuctions(search), 220);
+      return () => window.clearTimeout(timer);
+    }
+    if (path === '/explore') void loadAuctions(search);
+  }, [path, search, categoryFilter, sort, loadAuctions]);
+
+  const signIn = async () => {
+    try {
+      await auth.signInWithRedirect();
+    } catch (error) {
+      toastMessage(getError(error));
+    }
+  };
+
+  const signOut = async () => {
+    await auth.signOut();
+    setUser(null);
+    setSession(null);
+    setNotices([]);
+    setWatchlistAuctions([]);
+    setMyListings([]);
+    setMyBids([]);
+    setMyWins([]);
+    go('/home');
+    toastMessage('You have signed out.');
+  };
+
+  const toggleWatch = async (id: string) => {
+    if (!user) {
+      toastMessage('Sign in to save auctions to your watchlist.');
+      return;
+    }
+    const exists = watchlistAuctions.some(item => item.id === id);
+    try {
+      if (exists) {
+        await api.delete('/api/watchlist/' + id);
+        setWatchlistAuctions(current =>
+          current.filter(item => item.id !== id)
+        );
+        toastMessage('Removed from your watchlist.');
+      } else {
+        await api.post('/api/watchlist/' + id, {});
+        const known =
+          auctions.find(item => item.id === id) ||
+          myListings.find(item => item.id === id) ||
+          adminAuctions.find(item => item.id === id) ||
+          (selectedAuction?.id === id ? selectedAuction : null);
+        if (known) {
+          setWatchlistAuctions(current =>
+            current.some(item => item.id === id) ? current : [...current, known]
+          );
+        } else {
+          await loadBuyerSellerData();
+        }
+        toastMessage('Added to your watchlist.');
+      }
+    } catch (error) {
+      toastMessage(getError(error));
+    }
+  };
+
+  const placeBid = async (amount: number) => {
+    if (!user || !selectedAuction) {
+      toastMessage('Sign in before placing a bid.');
+      return;
+    }
+    setBusyAction(true);
+    try {
+      await api.post('/api/auctions/' + selectedAuction.id + '/bid', {
+        amount,
+        requestId: window.crypto.randomUUID(),
+      });
+      toastMessage('Your bid was accepted and saved.');
+      await Promise.all([
+        loadDetail(selectedAuction.id),
+        loadAuctions(search),
+        loadNotifications(),
+      ]);
+      setCustomBidOpen(false);
+    } catch (error) {
+      const detail = error as { response?: { data?: { minimumBid?: number } } };
+      if (detail?.response?.data?.minimumBid) {
+        toastMessage(
+          'Another bid arrived first. The new minimum is ' +
+            money(detail.response.data.minimumBid) +
+            '.'
+        );
+        await loadDetail(selectedAuction.id);
+      } else {
+        toastMessage(getError(error).replaceAll('_', ' '));
+      }
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const uploadListingImages = async (files: File[]) => {
+    const uploaded: UploadedImage[] = [];
+    for (const file of files) {
+      const processed = await compressImage(file);
+      const response = await api.post('/api/uploads', {
+        base64: processed.base64,
+        contentType: processed.contentType,
+      });
+      uploaded.push({
+        path: response.data.path,
+        previewUrl: response.data.previewUrl,
+        name: file.name,
+      });
+    }
+    return uploaded;
+  };
+
+  const handleImageFiles = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!files.length) return;
+    if (images.length + files.length > 8) {
+      toastMessage('A listing can contain up to 8 images.');
+      return;
+    }
+    setUploadingImages(true);
+    try {
+      const uploaded = await uploadListingImages(files);
+      setImages(current => [...current, ...uploaded]);
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setUploadingImages(false);
+    }
+  };
+
+  const handleEditImageFiles = async (
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!files.length) return;
+    if (editImages.length + files.length > 8) {
+      toastMessage('A listing can contain up to 8 images.');
+      return;
+    }
+    setEditUploading(true);
+    try {
+      const uploaded = await uploadListingImages(files);
+      setEditImages(current => [...current, ...uploaded]);
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setEditUploading(false);
+    }
+  };
+
+  const createAuction = async (event: FormEvent) => {
+    event.preventDefault();
+    if (uploadingImages) return;
+    setBusyAction(true);
+    try {
+      const response = await api.post('/api/auctions', {
+        ...form,
+        startingBid: Number(form.startingBid),
+        minIncrement: Number(form.minIncrement),
+        durationDays: Number(form.durationDays),
+        imagePaths: images.map(image => image.path),
+      });
+      toastMessage(response.data.message || 'Listing submitted for review.');
+      setImages([]);
+      setForm(current => ({
+        ...current,
+        title: '',
+        description: '',
+        startingBid: '500',
+      }));
+      await loadBuyerSellerData();
+      go('/seller');
+    } catch (error) {
+      toastMessage(getError(error).replaceAll('_', ' '));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const saveEditedAuction = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!editAuction || !isEditableAuction(editAuction, user?.userId)) {
+      toastMessage('This listing can no longer be edited.');
+      return;
+    }
+    setBusyAction(true);
+    try {
+      await api.put('/api/auctions/' + editAuction.id, {
+        title: editForm.title,
+        description: editForm.description,
+        minIncrement: Number(editForm.minIncrement),
+        imagePaths: editImages.map(image => image.path),
+      });
+      toastMessage('Your listing changes were saved.');
+      await loadBuyerSellerData();
+      go('/seller');
+    } catch (error) {
+      toastMessage(getError(error).replaceAll('_', ' '));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const withdrawAuction = async (auction: Auction) => {
+    setBusyAction(true);
+    try {
+      await api.post('/api/auctions/' + auction.id + '/withdraw', {});
+      setWithdrawTarget(null);
+      toastMessage('Listing withdrawn from the marketplace.');
+      await loadBuyerSellerData();
+      await loadAuctions(search);
+    } catch (error) {
+      toastMessage(getError(error).replaceAll('_', ' '));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const markAllRead = async () => {
+    if (!user || !notices.some(notice => !notice.read)) return;
+    setBusyAction(true);
+    try {
+      await api.put('/api/me/notifications/read-all', {});
+      setNotices(current =>
+        current.map(notice => ({ ...notice, read: true }))
+      );
+      toastMessage('All notifications marked as read.');
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const rememberSearch = (term: string) => {
+    const cleaned = term.trim();
+    if (!cleaned) return;
+    const next = [
+      cleaned,
+      ...recentSearches.filter(
+        item => item.toLowerCase() !== cleaned.toLowerCase()
+      ),
+    ].slice(0, 5);
+    setRecentSearches(next);
+    try {
+      window.localStorage.setItem(
+        'bidph:recent-searches',
+        JSON.stringify(next)
+      );
+    } catch {
+      // Recent searches are a convenience; storage may be unavailable.
+    }
+  };
+
+  const openSearchResult = (auction: Auction) => {
+    rememberSearch(globalQuery || auction.title);
+    go('/auction/' + auction.id);
+  };
+
+  const shareAuction = async (auction: Auction) => {
+    const url =
+      window.location.origin +
+      window.location.pathname +
+      '#/auction/' +
+      auction.id;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: auction.title,
+          text: 'Take a look at ' + auction.title + ' on BidPH.',
+          url,
+        });
+        return;
+      }
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(url);
+      toastMessage('Auction link copied to your clipboard.');
+    } catch (error) {
+      if ((error as Error).name === 'AbortError') return;
+      toastMessage('Could not share this auction. Copy the address bar link.');
+    }
+  };
+
+  const saveProfile = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusyAction(true);
+    try {
+      const response = await api.put('/api/profile', { name: profileName });
+      setSession(current =>
+        current ? { ...current, profile: response.data.profile } : current
+      );
+      setUser(current =>
+        current ? { ...current, name: response.data.profile.name } : current
+      );
+      toastMessage('Profile saved.');
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const enablePush = async () => {
+    setPushBusy(true);
+    try {
+      await notifications.subscribe();
+      setPushEnabled(true);
+      toastMessage('Push notifications are enabled on this device.');
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const submitReport = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedAuction) return;
+    setBusyAction(true);
+    try {
+      await api.post('/api/auctions/' + selectedAuction.id + '/report', {
+        reason: reportReason,
+        details: reportDetails,
+      });
+      setReportDetails('');
+      toastMessage('Your report was sent to the moderation team.');
+    } catch (error) {
+      toastMessage(getError(error).replaceAll('_', ' '));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const openDispute = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedAuction) return;
+    setBusyAction(true);
+    try {
+      await api.post('/api/auctions/' + selectedAuction.id + '/disputes', {
+        reason: disputeReason,
+        details: disputeDetails,
+      });
+      setDisputeReason('');
+      setDisputeDetails('');
+      toastMessage('Your case has been submitted to BidPH support.');
+    } catch (error) {
+      toastMessage(getError(error).replaceAll('_', ' '));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const sendFeedback = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedAuction) return;
+    setBusyAction(true);
+    try {
+      await api.post('/api/auctions/' + selectedAuction.id + '/feedback', {
+        rating: feedbackRating,
+        comment: feedbackComment,
+      });
+      toastMessage('Thank you. Your seller rating was recorded.');
+      setFeedbackComment('');
+      await loadDetail(selectedAuction.id);
+    } catch (error) {
+      toastMessage(getError(error).replaceAll('_', ' '));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const markRead = async (notice: Notice) => {
+    if (!user) return;
+    try {
+      await api.put('/api/me/notifications/' + notice.id + '/read', {});
+      setNotices(current =>
+        current.map(item =>
+          item.id === notice.id ? { ...item, read: true } : item
+        )
+      );
+    } catch (error) {
+      toastMessage(getError(error));
+    }
+  };
+
+  const performAdminAction = async (
+    pathName: string,
+    method: 'put' | 'post' | 'delete',
+    data?: Record<string, unknown>
+  ) => {
+    setBusyAction(true);
+    try {
+      if (method === 'put') await api.put(pathName, data || {});
+      else if (method === 'post') await api.post(pathName, data || {});
+      else await api.delete(pathName);
+      await loadAdminData();
+      await loadCategories();
+      toastMessage('Admin change saved.');
+    } catch (error) {
+      toastMessage(getError(error).replaceAll('_', ' '));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const addCategory = async (event: FormEvent) => {
+    event.preventDefault();
+    await performAdminAction('/api/admin/categories', 'post', {
+      name: categoryName,
+    });
+    setCategoryName('');
+  };
+
+  const currentAuction = selectedAuction;
+  const liveAuctions = useMemo(
+    () =>
+      auctions.filter(
+        item => item.status === 'active' && (item.endAt || 0) > Date.now()
+      ),
+    [auctions]
+  );
+  const endingSoon = useMemo(
+    () =>
+      [...liveAuctions]
+        .sort((a, b) => (a.endAt || 0) - (b.endAt || 0))
+        .slice(0, 4),
+    [liveAuctions]
+  );
+  const relatedAuctions = useMemo(() => {
+    if (!currentAuction) return [];
+    const sameCategory = liveAuctions.filter(
+      item =>
+        item.id !== currentAuction.id &&
+        item.categoryId === currentAuction.categoryId
+    );
+    const rest = liveAuctions.filter(
+      item =>
+        item.id !== currentAuction.id &&
+        item.categoryId !== currentAuction.categoryId
+    );
+    return [...sameCategory, ...rest].slice(0, 4);
+  }, [currentAuction, liveAuctions]);
+  const sellerProfileActiveListings = useMemo(
+    () =>
+      (sellerProfile?.listings || []).filter(
+        item => item.status === 'active' && (item.endAt || 0) > Date.now()
+      ),
+    [sellerProfile]
+  );
+  const sellerProfileEndedListings = useMemo(
+    () =>
+      (sellerProfile?.listings || []).filter(item => item.status === 'ended'),
+    [sellerProfile]
+  );
+  const currentImages = currentAuction?.images || [];
+  const currentImage = currentImages[activeImageIndex] || currentImages[0] || '';
+  const isHighestBidder = Boolean(
+    user &&
+      currentAuction?.highestBidderId &&
+      currentAuction.highestBidderId === user.userId
+  );
+  const hasBidOnCurrent = Boolean(
+    user && bidHistory.some(bid => bid.bidderId === user.userId)
+  );
+  const canEditCurrent = currentAuction
+    ? isEditableAuction(currentAuction, user?.userId)
+    : false;
+  const unreadCount = notices.filter(notice => !notice.read).length;
+  const needsAuth = !user && !authLoading;
+
+  return (
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
+      <div className="announcement-bar">
+        <span className="announcement-dot" />
+        Built for local finds, fair bidding, and the thrill of the final
+        seconds.
+        <span className="announcement-right">
+          PHILIPPINES <span>·</span> PHP
+        </span>
+      </div>
+
+      <header className="site-header">
+        <div className="header-inner">
+          <a href="#/home" className="brand-lockup" onClick={() => go('/home')}>
+            <span className="brand-mark">
+              <Gavel size={21} strokeWidth={2.5} />
+            </span>
+            <span className="brand-word">
+              bid<span>ph</span>
+              <i>.</i>
+            </span>
+          </a>
+
+          <nav
+            id="main-nav"
+            className={'main-nav' + (mobileMenu ? ' nav-open' : '')}
+            aria-label="Primary"
+          >
+            <a className={path === '/home' ? 'nav-active' : ''} href="#/home">
+              Home
+            </a>
+            <a
+              className={
+                path === '/explore' || path.startsWith('/auction/')
+                  ? 'nav-active'
+                  : ''
+              }
+              href="#/explore"
+            >
+              Explore
+            </a>
+            <a className={path === '/sell' ? 'nav-active' : ''} href="#/sell">
+              Start selling
+            </a>
+            <a
+              className={path === '/how-it-works' ? 'nav-active' : ''}
+              href="#/how-it-works"
+            >
+              How it works
+            </a>
+          </nav>
+
+          <div className="header-actions">
+            <button
+              className="header-search"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Search auctions"
+              aria-keyshortcuts="Control+K Meta+K"
+            >
+              <Search size={16} />
+              <span>Search</span>
+              <kbd>
+                <Command size={10} />K
+              </kbd>
+            </button>
+            {user ? (
+              <>
+                <button
+                  className="header-icon watchlist-trigger"
+                  onClick={() => {
+                    setAccountTab('watchlist');
+                    go('/account');
+                  }}
+                  aria-label={
+                    'Open watchlist, ' +
+                    watchIds.length +
+                    (watchIds.length === 1 ? ' saved auction' : ' saved auctions')
+                  }
+                >
+                  <Heart size={19} />
+                  {watchIds.length > 0 && (
+                    <span className="header-count">
+                      {watchIds.length > 9 ? '9+' : watchIds.length}
+                    </span>
+                  )}
+                </button>
+                <div className="notification-wrap">
+                  <button
+                    className="header-icon notification-trigger"
+                    onClick={() => setNotificationOpen(value => !value)}
+                    aria-label="Notifications"
+                    aria-expanded={notificationOpen}
+                    aria-haspopup="true"
+                    aria-controls="notification-popover"
+                  >
+                    <Bell size={19} />
+                    {unreadCount > 0 && (
+                      <span className="notification-dot">
+                        {unreadCount > 9 ? '9+' : unreadCount}
+                      </span>
+                    )}
+                  </button>
+                  {notificationOpen && (
+                    <div
+                      className="notification-popover"
+                      id="notification-popover"
+                    >
+                      <div className="popover-head">
+                        <strong>Notifications</strong>
+                        <span>{unreadCount} unread</span>
+                      </div>
+                      {notices.length ? (
+                        notices.slice(0, 6).map(notice => (
+                          <button
+                            key={notice.id}
+                            className={
+                              'notice-item' +
+                              (!notice.read ? ' notice-unread' : '')
+                            }
+                            onClick={() => {
+                              void markRead(notice);
+                              if (notice.auctionId)
+                                go('/auction/' + notice.auctionId);
+                            }}
+                          >
+                            <span className="notice-icon">
+                              <Bell size={15} />
+                            </span>
+                            <span>
+                              <b>{notice.title}</b>
+                              <small>{notice.message}</small>
+                              <em>{timeSince(notice.createdAt)}</em>
+                            </span>
+                          </button>
+                        ))
+                      ) : (
+                        <p className="popover-empty">You're all caught up.</p>
+                      )}
+                      {unreadCount > 0 && (
+                        <button
+                          className="popover-mark"
+                          onClick={() => void markAllRead()}
+                          disabled={busyAction}
+                        >
+                          <CheckCheck size={14} /> Mark all as read
+                        </button>
+                      )}
+                      <button
+                        className="popover-link"
+                        onClick={() => go('/account')}
+                      >
+                        View account activity <ArrowRight size={14} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="account-menu">
+                  <button
+                    className="account-trigger"
+                    onClick={() => go('/account')}
+                  >
+                    <Avatar
+                      name={session?.profile.name || user.name}
+                      image={session?.profile.avatarUrl || user.picture}
+                      size="small"
+                    />
+                    <ChevronDown size={14} />
+                  </button>
+                  <div className="account-dropdown">
+                    <div className="dropdown-person">
+                      <strong>{session?.profile.name || user.name}</strong>
+                      <small>{user.email}</small>
+                    </div>
+                    <a href="#/account">
+                      <User size={15} /> My account
+                    </a>
+                    <a href="#/seller">
+                      <Store size={15} /> Seller studio
+                    </a>
+                    {session?.isAdmin && (
+                      <a href="#/admin">
+                        <ShieldCheck size={15} /> Admin control room
+                      </a>
+                    )}
+                    <button onClick={() => void signOut()}>
+                      <LogOut size={15} /> Sign out
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <button
+                className="button button-dark button-signin"
+                onClick={() => void signIn()}
+              >
+                Sign in <ArrowUpRight size={15} />
+              </button>
+            )}
+            <button
+              className="mobile-menu-button"
+              onClick={() => setMobileMenu(value => !value)}
+              aria-label="Toggle navigation"
+              aria-expanded={mobileMenu}
+              aria-controls="main-nav"
+            >
+              {mobileMenu ? <X size={21} /> : <Menu size={21} />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main id="main-content" tabIndex={-1}>
+        {path === '/home' && (
+          <>
+            <section className="hero-section">
+              <div className="hero-copy">
+                <div className="section-kicker">
+                  <span /> THE PHILIPPINE AUCTION MARKETPLACE
+                </div>
+                <h1>
+                  Find it.
+                  <br />
+                  <em>Bid for it.</em>
+                  <br />
+                  Make it yours.
+                </h1>
+                <p className="hero-description">
+                  A better way to discover one-of-a-kind finds. Browse local
+                  listings, follow every bid, and make your move before the
+                  clock runs out.
+                </p>
+                <div className="hero-actions">
+                  <button
+                    className="button button-primary button-large"
+                    onClick={() => go('/explore')}
+                  >
+                    Explore live auctions <ArrowUpRight size={17} />
+                  </button>
+                  <button
+                    className="button button-quiet button-large"
+                    onClick={() => go('/how-it-works')}
+                  >
+                    How BidPH works <ArrowRight size={16} />
+                  </button>
+                </div>
+                <div className="hero-footnote">
+                  <ShieldCheck size={16} /> Secure sign-in <span /> Transparent
+                  bid history <span /> No platform wallet
+                </div>
+                {endingSoon[0] && (
+                  <button
+                    className="hero-live-ticker"
+                    onClick={() => go('/auction/' + endingSoon[0].id)}
+                  >
+                    <span className="live-dot" />
+                    <span className="hero-live-label">LIVE NOW</span>
+                    <strong>{endingSoon[0].title}</strong>
+                    <span className="hero-live-price">
+                      {money(endingSoon[0].currentBid)}
+                    </span>
+                    <Countdown endAt={endingSoon[0].endAt} />
+                    <ArrowUpRight size={14} />
+                  </button>
+                )}
+              </div>
+              <div className="hero-art">
+                <Suspense fallback={null}>
+                  <Hero3D />
+                </Suspense>
+                <div className="hero-art-orbit orbit-one" />
+                <div className="hero-art-orbit orbit-two" />
+                <div className="hero-art-stamp">
+                  <span>THE</span>
+                  <strong>
+                    GOOD
+                    <br />
+                    FINDS
+                  </strong>
+                  <small>
+                    ARE WORTH
+                    <br />
+                    THE WAIT.
+                  </small>
+                </div>
+                <div className="hero-ticket">
+                  <div className="ticket-top">
+                    <span>BIDPH / AUCTION CLUB</span>
+                    <span>PH—001</span>
+                  </div>
+                  <div className="ticket-symbol">
+                    <Gavel size={54} strokeWidth={1.25} />
+                  </div>
+                  <div className="ticket-line" />
+                  <div className="ticket-bottom">
+                    <strong>
+                      YOUR NEXT
+                      <br />
+                      GREAT FIND.
+                    </strong>
+                    <span>
+                      PLACE
+                      <br />
+                      YOUR BID ↗
+                    </span>
+                  </div>
+                </div>
+                <div className="hero-floating-note">
+                  <Zap size={14} fill="currentColor" /> Every bid counts
+                </div>
+                <div className="hero-art-caption">
+                  A LOCAL MARKET.
+                  <br />A LITTLE MORE EXCITING.
+                </div>
+              </div>
+            </section>
+
+            <section className="trust-strip">
+              <div>
+                <span className="trust-icon">
+                  <ShieldCheck size={19} />
+                </span>
+                <strong>Real bids, real people</strong>
+                <small>Every offer is validated on the server.</small>
+              </div>
+              <div>
+                <span className="trust-icon">
+                  <Activity size={19} />
+                </span>
+                <strong>Live auction movement</strong>
+                <small>Watch prices update across devices.</small>
+              </div>
+              <div>
+                <span className="trust-icon">
+                  <Clock3 size={19} />
+                </span>
+                <strong>Clear closing times</strong>
+                <small>Know exactly when the clock ends.</small>
+              </div>
+            </section>
+
+            {categories.length > 0 && (
+              <section className="category-rail" aria-label="Browse by category">
+                <div className="category-rail-head">
+                  <span className="section-kicker">BROWSE BY CATEGORY</span>
+                  <button
+                    className="text-action"
+                    onClick={() => {
+                      setCategoryFilter('all');
+                      go('/explore');
+                    }}
+                  >
+                    All categories <ArrowRight size={14} />
+                  </button>
+                </div>
+                <div className="category-rail-list">
+                  {categories.slice(0, 8).map(category => {
+                    const count = liveAuctions.filter(
+                      item => item.categoryId === category.id
+                    ).length;
+                    return (
+                      <button
+                        key={category.id}
+                        onClick={() => {
+                          setCategoryFilter(category.id);
+                          go('/explore');
+                        }}
+                      >
+                        <Tag size={15} />
+                        <span>{category.name}</span>
+                        <small className="category-rail-count">
+                          {count} live
+                        </small>
+                        <ArrowUpRight size={13} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <section className="content-section home-auctions">
+              <div className="section-heading">
+                <div>
+                  <div className="section-kicker">THE MARKET RIGHT NOW</div>
+                  <h2>
+                    Live on the block<span>.</span>
+                  </h2>
+                  <p>
+                    Listings currently accepting bids from across the
+                    Philippines.
+                  </p>
+                </div>
+                <button
+                  className="button button-outline"
+                  onClick={() => go('/explore')}
+                >
+                  View all auctions <ArrowRight size={16} />
+                </button>
+              </div>
+              {loading ? (
+                <div className="auction-grid" aria-busy="true" aria-label="Loading current auctions">
+                  {Array.from({ length: 4 }, (_, index) => (
+                    <AuctionCardSkeleton key={index} />
+                  ))}
+                </div>
+              ) : liveAuctions.length ? (
+                <div className="auction-grid">
+                  {liveAuctions.slice(0, 4).map(item => (
+                    <AuctionCard
+                      key={item.id}
+                      auction={item}
+                      watched={watchIds.includes(item.id)}
+                      onWatch={toggleWatch}
+                      onOpen={id => go('/auction/' + id)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon={<Gavel size={25} />}
+                  title="The block is clear—for now."
+                  text="There are no approved live auctions yet. Be the first seller to put something interesting up for bidding."
+                  action="Create the first listing"
+                  onAction={() => go('/sell')}
+                />
+              )}
+            </section>
+
+            <section className="editorial-band">
+              <div className="editorial-index">01 / BIDPH FIELD NOTES</div>
+              <div className="editorial-content">
+                <h2>
+                  Good finds.
+                  <br />
+                  <em>Good people.</em>
+                </h2>
+                <p>
+                  From everyday upgrades to hard-to-find collectibles, BidPH
+                  brings buyers and sellers together through clear rules and a
+                  little friendly competition.
+                </p>
+                <button
+                  className="button button-light"
+                  onClick={() => go('/how-it-works')}
+                >
+                  Get to know the process <ArrowUpRight size={16} />
+                </button>
+              </div>
+              <div className="editorial-graphic">
+                <div className="graphic-ring" />
+                <div className="graphic-text">
+                  BID
+                  <br />
+                  LOCAL<span>✳</span>
+                </div>
+              </div>
+            </section>
+
+            <section className="content-section ending-section">
+              <div className="section-heading">
+                <div>
+                  <div className="section-kicker">DON'T LET THE CLOCK WIN</div>
+                  <h2>
+                    Ending soon<span>.</span>
+                  </h2>
+                  <p>Real listings with the closest verified end times.</p>
+                </div>
+                <button
+                  className="text-action text-action-large"
+                  onClick={() => go('/explore')}
+                >
+                  See the full market <ArrowRight size={16} />
+                </button>
+              </div>
+              {endingSoon.length ? (
+                <div className="ending-list">
+                  {endingSoon.map(item => (
+                    <button
+                      key={item.id}
+                      className="ending-row"
+                      onClick={() => go('/auction/' + item.id)}
+                    >
+                      <ProductVisual auction={item} />
+                      <span className="ending-title">
+                        <strong>{item.title}</strong>
+                        <small>
+                          {item.sellerName} · {item.bidCount} bids
+                        </small>
+                      </span>
+                      <span className="ending-price">
+                        <small>Current bid</small>
+                        <strong>{money(item.currentBid)}</strong>
+                      </span>
+                      <span className="ending-time">
+                        <small>Time left</small>
+                        <Countdown endAt={item.endAt} />
+                      </span>
+                      <ArrowUpRight size={18} />
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted section-empty-note">
+                  Ending-soon listings will appear here as approved auctions go
+                  live.
+                </p>
+              )}
+            </section>
+          </>
+        )}
+
+        {path === '/explore' && (
+          <section className="page-wrap">
+            <div className="page-intro">
+              <div className="section-kicker">BROWSE THE MARKET</div>
+              <h1>
+                Find your next <em>favourite.</em>
+              </h1>
+              <p>Explore live auctions from sellers across the Philippines.</p>
+            </div>
+            <div className="explore-toolbar">
+              <div className="search-field">
+                <Search size={18} />
+                <input
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Escape') setSearch('');
+                  }}
+                  placeholder="Search products, categories, sellers…"
+                  aria-label="Search auctions"
+                />
+                {search ? (
+                  <button
+                    className="search-clear"
+                    onClick={() => setSearch('')}
+                    aria-label="Clear search"
+                  >
+                    <X size={14} />
+                  </button>
+                ) : (
+                  <kbd>↵</kbd>
+                )}
+              </div>
+              <label className="sort-field">
+                <SlidersHorizontal size={17} />
+                <select
+                  value={sort}
+                  onChange={event => setSort(event.target.value)}
+                  aria-label="Sort auctions"
+                >
+                  <option value="ending">Ending soon</option>
+                  <option value="newest">Recently listed</option>
+                  <option value="popular">Most bids</option>
+                  <option value="price-low">Lowest bid</option>
+                  <option value="price-high">Highest bid</option>
+                </select>
+              </label>
+              <label className="sort-field price-field">
+                <Tag size={16} />
+                <select
+                  value={priceBand}
+                  onChange={event => setPriceBand(event.target.value)}
+                  aria-label="Filter by price"
+                >
+                  {PRICE_BANDS.map(band => (
+                    <option key={band.id} value={band.id}>
+                      {band.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="category-filter">
+              <button
+                className={
+                  categoryFilter === 'all'
+                    ? 'filter-chip active'
+                    : 'filter-chip'
+                }
+                onClick={() => setCategoryFilter('all')}
+              >
+                All categories
+              </button>
+              {categories.map(category => (
+                <button
+                  key={category.id}
+                  className={
+                    categoryFilter === category.id
+                      ? 'filter-chip active'
+                      : 'filter-chip'
+                  }
+                  onClick={() => setCategoryFilter(category.id)}
+                >
+                  {category.name}
+                </button>
+              ))}
+            </div>
+            <div className="result-line">
+              <span>
+                {auctions.length}{' '}
+                {auctions.length === 1 ? 'auction' : 'auctions'} in this view
+              </span>
+              <span>
+                <span className="live-dot" /> Live listings only
+              </span>
+            </div>
+            {loading ? (
+              <div className="auction-grid explore-grid" aria-busy="true" aria-label="Loading auctions">
+                {Array.from({ length: 8 }, (_, index) => (
+                  <AuctionCardSkeleton key={index} />
+                ))}
+              </div>
+            ) : auctions.length ? (
+              <div className="auction-grid explore-grid">
+                {auctions.map(item => (
+                  <AuctionCard
+                    key={item.id}
+                    auction={item}
+                    watched={watchIds.includes(item.id)}
+                    onWatch={toggleWatch}
+                    onOpen={id => go('/auction/' + id)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={<Search size={24} />}
+                title="No matching auctions."
+                text="Try another search or category. New listings appear after the moderation team approves them."
+                action="Clear filters"
+                onAction={() => {
+                  setSearch('');
+                  setCategoryFilter('all');
+                  setSort('ending');
+                  setPriceBand('all');
+                }}
+              />
+            )}
+          </section>
+        )}
+
+        {path.startsWith('/auction/') && (
+          <section className="page-wrap detail-page">
+            <button className="back-link" onClick={() => go('/explore')}>
+              <ArrowLeft size={16} /> Back to auctions
+            </button>
+            {detailLoading ? (
+              <div className="loading-row">Loading auction details…</div>
+            ) : currentAuction ? (
+              <>
+                <div className="detail-layout">
+                  <div className="detail-gallery">
+                    <button
+                      className="detail-main-image"
+                      onClick={() => {
+                        if (currentImages.length) {
+                          setLightboxIndex(activeImageIndex);
+                        }
+                      }}
+                      aria-label={
+                        currentImages.length
+                          ? 'Open photo viewer'
+                          : currentAuction.title
+                      }
+                    >
+                      {currentImage ? (
+                        <>
+                          <img
+                            src={currentImage}
+                            alt={currentAuction.title}
+                          />
+                          <span className="zoom-hint">
+                            <ZoomIn size={14} /> View larger
+                          </span>
+                          <span className="visual-category">
+                            {currentAuction.categoryName}
+                          </span>
+                        </>
+                      ) : (
+                        <ProductVisual auction={currentAuction} large />
+                      )}
+                    </button>
+                    {currentImages.length > 1 && (
+                      <div className="gallery-thumbs" aria-label="Listing photos">
+                        {currentImages.map((image, index) => (
+                          <button
+                            key={image}
+                            className={
+                              index === activeImageIndex ? 'active' : ''
+                            }
+                            onClick={() => setActiveImageIndex(index)}
+                            aria-label={
+                              'View photo ' + (index + 1) + ' of ' + currentImages.length
+                            }
+                            aria-pressed={index === activeImageIndex}
+                          >
+                            <img
+                              src={image}
+                              alt={currentAuction.title + ' ' + (index + 1)}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="detail-info">
+                    <div className="detail-overline">
+                      <span>{currentAuction.categoryName}</span>
+                      <span
+                        className={
+                          'status-label status-' + currentAuction.status
+                        }
+                      >
+                        {currentAuction.status}
+                      </span>
+                    </div>
+                    <h1>{currentAuction.title}</h1>
+                    <button
+                      className="seller-line"
+                      onClick={() =>
+                        go('/seller-profile/' + currentAuction.sellerId)
+                      }
+                    >
+                      <Avatar name={currentAuction.sellerName} size="normal" />
+                      <span>
+                        <strong>{currentAuction.sellerName}</strong>
+                        <small>
+                          {sellerInfo?.ratingAverage ? (
+                            <>
+                              <Star size={12} fill="currentColor" />{' '}
+                              {sellerInfo.ratingAverage.toFixed(1)} ·{' '}
+                              {sellerInfo.ratingCount} ratings
+                            </>
+                          ) : (
+                            'New seller'
+                          )}
+                          {sellerInfo?.memberSince
+                            ? ' · Since ' +
+                              new Date(sellerInfo.memberSince).getFullYear()
+                            : ''}{' '}
+                          · Seller profile
+                        </small>
+                      </span>
+                      <ChevronRight size={17} />
+                    </button>
+                    <div className="detail-bid-panel">
+                      <div className="detail-bid-head">
+                        <span>
+                          {currentAuction.bidCount
+                            ? 'Current highest bid'
+                            : 'Starting bid'}
+                        </span>
+                        <span className="live-state">
+                          <span className="live-dot" />{' '}
+                          {currentAuction.status === 'active'
+                            ? liveReady
+                              ? 'LIVE UPDATES ON'
+                              : 'LIVE AUCTION'
+                            : currentAuction.status.toUpperCase()}
+                        </span>
+                      </div>
+                      <strong className="detail-current-bid">
+                        {money(currentAuction.currentBid)}
+                      </strong>
+                      {isHighestBidder && currentAuction.status === 'active' && (
+                        <span className="bidder-state winning">
+                          <Trophy size={13} /> You're the highest bidder
+                        </span>
+                      )}
+                      {!isHighestBidder &&
+                        hasBidOnCurrent &&
+                        currentAuction.status === 'active' && (
+                          <span className="bidder-state outbid">
+                            <AlertTriangle size={13} /> You've been outbid
+                          </span>
+                        )}
+                      {liveBidNotice && (
+                        <div className="live-bid-flash" role="status">
+                          <Zap size={13} /> New bid of{' '}
+                          {money(liveBidNotice.amount)} by {liveBidNotice.name}
+                        </div>
+                      )}
+                      <div className="detail-bid-foot">
+                        <span>{currentAuction.bidCount} accepted bids</span>
+                        <span>
+                          Minimum increment {money(currentAuction.minIncrement)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="detail-timer-row">
+                      <div>
+                        <small>
+                          {currentAuction.status === 'pending'
+                            ? 'Auction start'
+                            : 'Time remaining'}
+                        </small>
+                        <strong>
+                          <Countdown endAt={currentAuction.endAt} />
+                        </strong>
+                      </div>
+                      <div>
+                        <small>Closes</small>
+                        <strong>
+                          {currentAuction.endAt
+                            ? new Date(currentAuction.endAt).toLocaleString(
+                                'en-PH',
+                                { dateStyle: 'medium', timeStyle: 'short' }
+                              )
+                            : 'After approval'}
+                        </strong>
+                      </div>
+                    </div>
+                    {currentAuction.status === 'active' && (
+                      <div className="bid-box">
+                        <div className="bid-box-heading">
+                          <strong>Make your move</strong>
+                          <span>
+                            Next minimum:{' '}
+                            {money(
+                              currentAuction.bidCount
+                                ? currentAuction.currentBid +
+                                    currentAuction.minIncrement
+                                : currentAuction.startingBid
+                            )}
+                          </span>
+                        </div>
+                        <div className="quick-bids">
+                          {[50, 100, 500, 1000].map(step => {
+                            const minimum = currentAuction.bidCount
+                              ? currentAuction.currentBid +
+                                currentAuction.minIncrement
+                              : currentAuction.startingBid;
+                            const amount = Math.max(
+                              minimum,
+                              currentAuction.currentBid + step
+                            );
+                            return (
+                              <button
+                                key={step}
+                                onClick={() => void placeBid(amount)}
+                                disabled={
+                                  !user ||
+                                  currentAuction.sellerId === user.userId ||
+                                  busyAction
+                                }
+                              >
+                                <Plus size={13} /> ₱
+                                {step.toLocaleString('en-PH')}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <button
+                          className="custom-bid-toggle"
+                          onClick={() => setCustomBidOpen(value => !value)}
+                        >
+                          {customBidOpen
+                            ? 'Hide custom bid'
+                            : 'Enter a custom amount'}{' '}
+                          <ChevronDown size={15} />
+                        </button>
+                        {customBidOpen && (
+                          <div className="custom-bid-row">
+                            <div className="peso-input">
+                              <span>₱</span>
+                              <input
+                                type="number"
+                                min={
+                                  currentAuction.bidCount
+                                    ? currentAuction.currentBid +
+                                      currentAuction.minIncrement
+                                    : currentAuction.startingBid
+                                }
+                                step="1"
+                                value={bidAmount}
+                                onChange={event =>
+                                  setBidAmount(event.target.value)
+                                }
+                                placeholder="Your bid"
+                              />
+                            </div>
+                            <button
+                              className="button button-primary"
+                              disabled={
+                                !user ||
+                                busyAction ||
+                                !bidAmount ||
+                                Number(bidAmount) <
+                                  (currentAuction.bidCount
+                                    ? currentAuction.currentBid +
+                                      currentAuction.minIncrement
+                                    : currentAuction.startingBid)
+                              }
+                              onClick={() => void placeBid(Number(bidAmount))}
+                            >
+                              {busyAction ? 'Submitting…' : 'Place bid'}
+                            </button>
+                          </div>
+                        )}
+                        {!user && (
+                          <p className="bid-hint">
+                            Sign in to place a bid. Your offer is checked and
+                            recorded by the server.
+                          </p>
+                        )}
+                        {user && currentAuction.sellerId === user.userId && (
+                          <p className="bid-hint">
+                            You cannot place bids on your own listing.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    <div className="detail-action-row">
+                      <button
+                        className={
+                          'button button-outline' +
+                          (watchIds.includes(currentAuction.id)
+                            ? ' button-saved'
+                            : '')
+                        }
+                        onClick={() => void toggleWatch(currentAuction.id)}
+                      >
+                        <Heart
+                          size={16}
+                          fill={
+                            watchIds.includes(currentAuction.id)
+                              ? 'currentColor'
+                              : 'none'
+                          }
+                        />{' '}
+                        {watchIds.includes(currentAuction.id)
+                          ? 'Saved'
+                          : 'Add to watchlist'}
+                      </button>
+                      <button
+                        className="button button-quiet"
+                        onClick={() => void shareAuction(currentAuction)}
+                      >
+                        <Share2 size={15} /> Share
+                      </button>
+                      {canEditCurrent && (
+                        <button
+                          className="button button-quiet"
+                          onClick={() =>
+                            go('/seller/edit/' + currentAuction.id)
+                          }
+                        >
+                          <Pencil size={15} /> Edit listing
+                        </button>
+                      )}
+                      {user && currentAuction.sellerId !== user.userId && (
+                        <button
+                          className="button button-quiet"
+                          onClick={() =>
+                            document
+                              .getElementById('report-form')
+                              ?.scrollIntoView({ behavior: 'smooth' })
+                          }
+                        >
+                          Report listing
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="detail-lower-grid">
+                  <section className="detail-panel">
+                    <div className="panel-title">
+                      <h2>About this listing</h2>
+                      <span>DESCRIPTION</span>
+                    </div>
+                    <p className="description-copy">
+                      {currentAuction.description}
+                    </p>
+                    <div className="spec-grid">
+                      <div>
+                        <small>Starting bid</small>
+                        <strong>{money(currentAuction.startingBid)}</strong>
+                      </div>
+                      <div>
+                        <small>Minimum increment</small>
+                        <strong>{money(currentAuction.minIncrement)}</strong>
+                      </div>
+                      <div>
+                        <small>Auction length</small>
+                        <strong>{currentAuction.durationDays} days</strong>
+                      </div>
+                      <div>
+                        <small>Listed</small>
+                        <strong>{compactDate(currentAuction.createdAt)}</strong>
+                      </div>
+                    </div>
+                  </section>
+                  <section className="detail-panel bid-history-panel">
+                    <div className="panel-title">
+                      <h2>Bid history</h2>
+                      <span>{bidHistory.length} RECENT</span>
+                    </div>
+                    {bidHistory.length ? (
+                      <div className="bid-history-list">
+                        {bidHistory.map((bid, index) => (
+                          <div className="bid-history-row" key={bid.id}>
+                            <span className="bid-rank">
+                              {index === 0 ? (
+                                <Zap size={15} />
+                              ) : (
+                                String(index + 1).padStart(2, '0')
+                              )}
+                            </span>
+                            <span>
+                              <strong>{bid.bidderName}</strong>
+                              <small>{timeSince(bid.createdAt)}</small>
+                            </span>
+                            <strong>{money(bid.amount)}</strong>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="muted">
+                        No bids yet. The first accepted bid will appear here.
+                      </p>
+                    )}
+                  </section>
+                </div>
+
+                {currentAuction.status === 'ended' &&
+                  user &&
+                  currentAuction.winnerId === user.userId && (
+                    <section className="detail-panel followup-panel">
+                      <div className="panel-title">
+                        <h2>You won this auction</h2>
+                        <span className="status-label status-ended">
+                          WINNER
+                        </span>
+                      </div>
+                      <p>
+                        Coordinate directly with the seller to arrange the
+                        handover. BidPH does not collect payment or hold funds.
+                      </p>
+                      <form onSubmit={sendFeedback} className="feedback-form">
+                        <label>Rate the seller</label>
+                        <div className="rating-picker">
+                          {[1, 2, 3, 4, 5].map(rating => (
+                            <button
+                              type="button"
+                              key={rating}
+                              onClick={() => setFeedbackRating(rating)}
+                              className={
+                                rating <= feedbackRating ? 'rating-active' : ''
+                              }
+                            >
+                              <Star size={20} fill="currentColor" />
+                            </button>
+                          ))}
+                        </div>
+                        <textarea
+                          value={feedbackComment}
+                          onChange={event =>
+                            setFeedbackComment(event.target.value)
+                          }
+                          placeholder="Share a note about your experience (optional)."
+                        />
+                        <button
+                          className="button button-primary"
+                          disabled={busyAction}
+                        >
+                          Submit seller rating
+                        </button>
+                      </form>
+                    </section>
+                  )}
+
+                {user &&
+                  currentAuction.status === 'ended' &&
+                  (currentAuction.sellerId === user.userId ||
+                    currentAuction.winnerId === user.userId) && (
+                    <section className="detail-panel followup-panel">
+                      <h2>Need help with this auction?</h2>
+                      <form className="stack-form" onSubmit={openDispute}>
+                        <input
+                          value={disputeReason}
+                          onChange={event =>
+                            setDisputeReason(event.target.value)
+                          }
+                          placeholder="Issue title"
+                          required
+                        />
+                        <textarea
+                          value={disputeDetails}
+                          onChange={event =>
+                            setDisputeDetails(event.target.value)
+                          }
+                          placeholder="Describe the issue (at least 20 characters)."
+                          minLength={20}
+                          required
+                        />
+                        <button
+                          className="button button-outline"
+                          disabled={busyAction}
+                        >
+                          Open a support case
+                        </button>
+                      </form>
+                    </section>
+                  )}
+
+                {user && currentAuction.sellerId !== user.userId && (
+                  <section
+                    className="detail-panel report-panel"
+                    id="report-form"
+                  >
+                    <div className="panel-title">
+                      <h2>Something doesn't look right?</h2>
+                      <span>MARKETPLACE SAFETY</span>
+                    </div>
+                    <form className="report-form" onSubmit={submitReport}>
+                      <select
+                        value={reportReason}
+                        onChange={event => setReportReason(event.target.value)}
+                      >
+                        <option>Misleading or inaccurate description</option>
+                        <option>Prohibited or restricted item</option>
+                        <option>Suspicious seller activity</option>
+                        <option>Image or ownership concern</option>
+                        <option>Other marketplace concern</option>
+                      </select>
+                      <input
+                        value={reportDetails}
+                        onChange={event => setReportDetails(event.target.value)}
+                        placeholder="Add context (optional)"
+                      />
+                      <button
+                        className="button button-quiet"
+                        disabled={busyAction}
+                      >
+                        Send report <ArrowUpRight size={14} />
+                      </button>
+                    </form>
+                  </section>
+                )}
+
+                {relatedAuctions.length > 0 && (
+                  <section className="related-section">
+                    <div className="section-heading">
+                      <div>
+                        <div className="section-kicker">KEEP EXPLORING</div>
+                        <h2>
+                          More finds on the block<span>.</span>
+                        </h2>
+                        <p>
+                          Other live auctions worth a look before the clock
+                          runs out.
+                        </p>
+                      </div>
+                      <button
+                        className="button button-outline"
+                        onClick={() => go('/explore')}
+                      >
+                        Browse all auctions <ArrowRight size={16} />
+                      </button>
+                    </div>
+                    <div className="auction-grid">
+                      {relatedAuctions.map(item => (
+                        <AuctionCard
+                          key={item.id}
+                          auction={item}
+                          watched={watchIds.includes(item.id)}
+                          onWatch={toggleWatch}
+                          onOpen={id => go('/auction/' + id)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
+            ) : (
+              <EmptyState
+                icon={<Package size={24} />}
+                title="This auction isn't available."
+                text="The listing may have been removed or the link may be incorrect."
+                action="Return to explore"
+                onAction={() => go('/explore')}
+              />
+            )}
+          </section>
+        )}
+
+        {path.startsWith('/seller/edit/') && (
+          <section className="page-wrap edit-page">
+            <button className="back-link" onClick={() => go('/seller')}>
+              <ArrowLeft size={16} /> Back to seller studio
+            </button>
+            {editLoading ? (
+              <div className="loading-row">Loading your listing…</div>
+            ) : !editAuction ? (
+              <EmptyState
+                icon={<Package size={24} />}
+                title="Listing not found."
+                text="The listing may have been removed, or the link may be incorrect."
+                action="Back to seller studio"
+                onAction={() => go('/seller')}
+              />
+            ) : !user ? (
+              <div className="sign-in-prompt">
+                <ShieldCheck size={28} />
+                <h2>Sign in to edit this listing</h2>
+                <p>Only the seller who created a listing can edit it.</p>
+                <button
+                  className="button button-primary"
+                  onClick={() => void signIn()}
+                >
+                  Continue to sign in <ArrowRight size={16} />
+                </button>
+              </div>
+            ) : !isEditableAuction(editAuction, user.userId) ? (
+              <EmptyState
+                icon={<Pencil size={24} />}
+                title="This listing can no longer be edited."
+                text="Listings can only be edited by their seller before the first bid is accepted. You can still open the listing to follow its progress."
+                action="Open listing"
+                onAction={() => go('/auction/' + editAuction.id)}
+              />
+            ) : (
+              <>
+                <div className="page-intro">
+                  <div className="section-kicker">REFINE YOUR LISTING</div>
+                  <h1>
+                    Edit your <em>listing.</em>
+                  </h1>
+                  <p>
+                    Update the details buyers see. Once the first bid lands,
+                    the listing is locked.
+                  </p>
+                </div>
+                <form className="listing-form" onSubmit={saveEditedAuction}>
+                  <div className="form-section">
+                    <div className="form-section-title">
+                      <span>01</span>
+                      <div>
+                        <h2>Item details</h2>
+                        <p>
+                          Keep the title and description accurate. Buyers rely
+                          on them when deciding to bid.
+                        </p>
+                      </div>
+                    </div>
+                    <label className="field-label">
+                      Product title
+                      <input
+                        required
+                        minLength={4}
+                        maxLength={100}
+                        value={editForm.title}
+                        onChange={event =>
+                          setEditForm(current => ({
+                            ...current,
+                            title: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="field-label">
+                      Description
+                      <textarea
+                        required
+                        minLength={20}
+                        maxLength={5000}
+                        rows={5}
+                        value={editForm.description}
+                        onChange={event =>
+                          setEditForm(current => ({
+                            ...current,
+                            description: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <div className="field-label">
+                      Product photos{' '}
+                      <span className="field-hint">
+                        Up to 8 images · JPG, PNG or WEBP
+                      </span>
+                      <div className="upload-zone">
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          multiple
+                          onChange={handleEditImageFiles}
+                          disabled={
+                            editUploading || editImages.length >= 8
+                          }
+                          aria-label="Add listing photos"
+                        />
+                        <ImagePlus size={24} />
+                        <strong>
+                          {editUploading
+                            ? 'Uploading your photos…'
+                            : editImages.length >= 8
+                              ? 'Photo limit reached'
+                              : 'Add more photos or replace the set'}
+                        </strong>
+                        <small>
+                          Images are compressed before upload. Clear, genuine
+                          photos help buyers bid with confidence.
+                        </small>
+                      </div>
+                      {editImages.length > 0 && (
+                        <div className="uploaded-images">
+                          {editImages.map(image => (
+                            <div key={image.path}>
+                              {image.previewUrl ? (
+                                <img src={image.previewUrl} alt={image.name} />
+                              ) : (
+                                <span className="edit-image-placeholder">
+                                  <ImagePlus size={16} />
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={'Remove ' + image.name}
+                                onClick={() =>
+                                  setEditImages(current =>
+                                    current.filter(
+                                      item => item.path !== image.path
+                                    )
+                                  )
+                                }
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="form-section">
+                    <div className="form-section-title">
+                      <span>02</span>
+                      <div>
+                        <h2>Auction rules</h2>
+                        <p>
+                          These values are locked after submission so buyers
+                          see a consistent auction.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="edit-readonly-grid">
+                      <div>
+                        <small>Starting bid</small>
+                        <strong>{money(editAuction.startingBid)}</strong>
+                      </div>
+                      <div>
+                        <small>Duration</small>
+                        <strong>{editAuction.durationDays} days</strong>
+                      </div>
+                      <div>
+                        <small>Status</small>
+                        <span
+                          className={
+                            'status-label status-' + editAuction.status
+                          }
+                        >
+                          {editAuction.status}
+                        </span>
+                      </div>
+                    </div>
+                    <label className="field-label">
+                      Minimum increment (₱)
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        required
+                        value={editForm.minIncrement}
+                        onChange={event =>
+                          setEditForm(current => ({
+                            ...current,
+                            minIncrement: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <div className="form-note">
+                      <Clock3 size={17} />
+                      <span>
+                        <strong>Edits close when bidding starts.</strong> The
+                        first accepted bid locks this listing so every bidder
+                        competes on the same terms.
+                      </span>
+                    </div>
+                  </div>
+                  <div className="form-submit-row">
+                    <p>
+                      Saving updates the public listing immediately. BidPH does
+                      not collect payment or hold funds.
+                    </p>
+                    <div className="edit-actions">
+                      <button
+                        type="button"
+                        className="button button-outline"
+                        onClick={() => go('/seller')}
+                        disabled={busyAction}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        className="button button-primary button-large"
+                        disabled={busyAction || editUploading}
+                      >
+                        {busyAction ? 'Saving…' : 'Save changes'}{' '}
+                        <Check size={16} />
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </>
+            )}
+          </section>
+        )}
+
+        {path === '/sell' && (
+          <section className="page-wrap sell-page">
+            <div className="page-intro">
+              <div className="section-kicker">
+                PUT SOMETHING GOOD ON THE BLOCK
+              </div>
+              <h1>
+                Start your <em>auction.</em>
+              </h1>
+              <p>
+                Create a clear listing. Our moderation team reviews it before
+                the auction clock begins.
+              </p>
+            </div>
+            {needsAuth ? (
+              <div className="sign-in-prompt">
+                <ShieldCheck size={28} />
+                <h2>Sign in to start selling</h2>
+                <p>Your listings and bids are tied to your verified account.</p>
+                <button
+                  className="button button-primary"
+                  onClick={() => void signIn()}
+                >
+                  Continue to sign in <ArrowRight size={16} />
+                </button>
+              </div>
+            ) : (
+              <form className="listing-form" onSubmit={createAuction}>
+                <div className="form-section">
+                  <div className="form-section-title">
+                    <span>01</span>
+                    <div>
+                      <h2>Tell us about the item</h2>
+                      <p>
+                        Be specific and honest. Buyers should know exactly what
+                        they're bidding on.
+                      </p>
+                    </div>
+                  </div>
+                  <label className="field-label">
+                    Product title
+                    <input
+                      required
+                      minLength={4}
+                      maxLength={100}
+                      value={form.title}
+                      onChange={event =>
+                        setForm(current => ({
+                          ...current,
+                          title: event.target.value,
+                        }))
+                      }
+                      placeholder="e.g. Fujifilm X100V in excellent condition"
+                    />
+                  </label>
+                  <label className="field-label">
+                    Description
+                    <textarea
+                      required
+                      minLength={20}
+                      maxLength={5000}
+                      rows={5}
+                      value={form.description}
+                      onChange={event =>
+                        setForm(current => ({
+                          ...current,
+                          description: event.target.value,
+                        }))
+                      }
+                      placeholder="Describe condition, inclusions, defects, pickup or shipping details…"
+                    />
+                  </label>
+                  <label className="field-label">
+                    Category
+                    <select
+                      required
+                      value={form.categoryId}
+                      onChange={event =>
+                        setForm(current => ({
+                          ...current,
+                          categoryId: event.target.value,
+                        }))
+                      }
+                    >
+                      <option value="">Choose a category</option>
+                      {categories.map(category => (
+                        <option key={category.id} value={category.id}>
+                          {category.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="field-label">
+                    Product photos{' '}
+                    <span className="field-hint">
+                      Up to 8 images · JPG, PNG or WEBP
+                    </span>
+                    <div className="upload-zone">
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        multiple
+                        onChange={handleImageFiles}
+                        disabled={uploadingImages || images.length >= 8}
+                      />
+                      <UploadCloud size={24} />
+                      <strong>
+                        {uploadingImages
+                          ? 'Uploading your photos…'
+                          : 'Drop photos here or browse files'}
+                      </strong>
+                      <small>
+                        Images are compressed before upload. Clear, genuine
+                        photos help buyers bid with confidence.
+                      </small>
+                    </div>
+                    {images.length > 0 && (
+                      <div className="uploaded-images">
+                        {images.map(image => (
+                          <div key={image.path}>
+                            <img src={image.previewUrl} alt={image.name} />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setImages(current =>
+                                  current.filter(
+                                    item => item.path !== image.path
+                                  )
+                                )
+                              }
+                            >
+                              <X size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="form-section">
+                  <div className="form-section-title">
+                    <span>02</span>
+                    <div>
+                      <h2>Set your auction rules</h2>
+                      <p>All bids are in whole Philippine pesos (₱).</p>
+                    </div>
+                  </div>
+                  <div className="form-three-cols">
+                    <label className="field-label">
+                      Starting bid (₱)
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        required
+                        value={form.startingBid}
+                        onChange={event =>
+                          setForm(current => ({
+                            ...current,
+                            startingBid: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="field-label">
+                      Minimum increment (₱)
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        required
+                        value={form.minIncrement}
+                        onChange={event =>
+                          setForm(current => ({
+                            ...current,
+                            minIncrement: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="field-label">
+                      Duration
+                      <select
+                        value={form.durationDays}
+                        onChange={event =>
+                          setForm(current => ({
+                            ...current,
+                            durationDays: event.target.value,
+                          }))
+                        }
+                      >
+                        {Array.from({ length: 30 }, (_, index) => (
+                          <option key={index + 1} value={index + 1}>
+                            {index + 1} {index === 0 ? 'day' : 'days'}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="form-note">
+                    <Clock3 size={17} />
+                    <span>
+                      <strong>Your auction clock starts after approval.</strong>{' '}
+                      The selected duration (1–30 days) begins when an admin
+                      approves your listing, not when you submit it.
+                    </span>
+                  </div>
+                </div>
+                <div className="form-submit-row">
+                  <p>
+                    Submitting means your listing may be reviewed against BidPH
+                    marketplace rules. No online payment or wallet is involved.
+                  </p>
+                  <button
+                    className="button button-primary button-large"
+                    disabled={busyAction || uploadingImages}
+                  >
+                    {busyAction ? 'Submitting…' : 'Submit for review'}{' '}
+                    <ArrowUpRight size={17} />
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        )}
+
+        {path === '/seller' && (
+          <section className="page-wrap dashboard-page">
+            <div className="dashboard-heading">
+              <div>
+                <div className="section-kicker">YOUR SELLER WORKSPACE</div>
+                <h1>
+                  Seller <em>studio.</em>
+                </h1>
+                <p>Manage listings and follow every auction from one place.</p>
+              </div>
+              <button
+                className="button button-primary"
+                onClick={() => go('/sell')}
+              >
+                <Plus size={16} /> Create listing
+              </button>
+            </div>
+            {needsAuth ? (
+              <div className="sign-in-prompt">
+                <Store size={26} />
+                <h2>Your seller studio is waiting</h2>
+                <p>Sign in to manage listings and review bids.</p>
+                <button
+                  className="button button-primary"
+                  onClick={() => void signIn()}
+                >
+                  Sign in
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="dashboard-stats">
+                  <div>
+                    <small>Total listings</small>
+                    <strong>{myListings.length}</strong>
+                    <span>Across all statuses</span>
+                  </div>
+                  <div>
+                    <small>Live auctions</small>
+                    <strong>
+                      {
+                        myListings.filter(item => item.status === 'active')
+                          .length
+                      }
+                    </strong>
+                    <span>Currently accepting bids</span>
+                  </div>
+                  <div>
+                    <small>Pending review</small>
+                    <strong>
+                      {
+                        myListings.filter(item => item.status === 'pending')
+                          .length
+                      }
+                    </strong>
+                    <span>Waiting for approval</span>
+                  </div>
+                  <div>
+                    <small>Completed</small>
+                    <strong>
+                      {
+                        myListings.filter(item => item.status === 'ended')
+                          .length
+                      }
+                    </strong>
+                    <span>Auction clock finished</span>
+                  </div>
+                </div>
+                <div className="dashboard-tabs">
+                  {['listings', 'completed'].map(tab => (
+                    <button
+                      key={tab}
+                      className={dashboardTab === tab ? 'active' : ''}
+                      onClick={() => setDashboardTab(tab)}
+                    >
+                      {tab === 'listings'
+                        ? 'My listings'
+                        : 'Completed auctions'}
+                    </button>
+                  ))}
+                </div>
+                {(() => {
+                  const shown = myListings.filter(item =>
+                    dashboardTab === 'completed'
+                      ? item.status === 'ended'
+                      : item.status !== 'ended'
+                  );
+                  return shown.length ? (
+                    <div className="seller-listings">
+                      {shown.map(item => (
+                        <div className="seller-listing-row" key={item.id}>
+                          <div className="seller-listing-image">
+                            <ProductVisual auction={item} />
+                          </div>
+                          <div className="seller-listing-main">
+                            <strong>{item.title}</strong>
+                            <small>
+                              {item.categoryName} · Created{' '}
+                              {compactDate(item.createdAt)}
+                            </small>
+                            <span
+                              className={'status-label status-' + item.status}
+                            >
+                              {item.status}
+                            </span>
+                          </div>
+                          <div className="seller-listing-stat">
+                            <small>{item.bidCount} bids</small>
+                            <strong>{money(item.currentBid)}</strong>
+                          </div>
+                          <div className="seller-listing-stat">
+                            <small>
+                              {item.status === 'active'
+                                ? 'Time remaining'
+                                : 'Auction status'}
+                            </small>
+                            <strong>
+                              {item.status === 'active' ? (
+                                <Countdown endAt={item.endAt} />
+                              ) : (
+                                item.status
+                              )}
+                            </strong>
+                          </div>
+                          <div className="seller-listing-actions">
+                            {isEditableAuction(item, user?.userId) && (
+                              <>
+                                <button
+                                  className="button button-outline button-small"
+                                  onClick={() => go('/seller/edit/' + item.id)}
+                                >
+                                  <Pencil size={14} /> Edit
+                                </button>
+                                <button
+                                  className="button button-quiet button-small"
+                                  onClick={() => setWithdrawTarget(item)}
+                                >
+                                  <Trash2 size={14} /> Withdraw
+                                </button>
+                              </>
+                            )}
+                            <button
+                              className="icon-button"
+                              onClick={() => go('/auction/' + item.id)}
+                              aria-label={'Open ' + item.title}
+                            >
+                              <ArrowUpRight size={17} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={<Store size={24} />}
+                      title="Nothing in this view yet."
+                      text="Your submitted listings and completed auctions will appear here."
+                      action="Create a listing"
+                      onAction={() => go('/sell')}
+                    />
+                  );
+                })()}
+              </>
+            )}
+          </section>
+        )}
+
+        {path === '/account' && (
+          <section className="page-wrap account-page">
+            <div className="page-intro">
+              <div className="section-kicker">YOUR BIDPH ACCOUNT</div>
+              <h1>
+                Keep it <em>personal.</em>
+              </h1>
+              <p>Profile, watchlist, bidding activity and auction wins.</p>
+            </div>
+            {needsAuth ? (
+              <div className="sign-in-prompt">
+                <User size={26} />
+                <h2>Sign in to view your account</h2>
+                <p>Your marketplace activity is private to your account.</p>
+                <button
+                  className="button button-primary"
+                  onClick={() => void signIn()}
+                >
+                  Sign in
+                </button>
+              </div>
+            ) : (
+              <div className="account-layout">
+                <aside className="account-sidebar">
+                  <div className="profile-card">
+                    <Avatar
+                      name={session?.profile.name || user?.name || 'BidPH'}
+                      image={session?.profile.avatarUrl || user?.picture}
+                      size="large"
+                    />
+                    <h2>{session?.profile.name}</h2>
+                    <p>{user?.email}</p>
+                    <span className="account-type-pill">
+                      {session?.profile.accountType || 'buyer'} account
+                    </span>
+                  </div>
+                  <nav aria-label="Account sections">
+                    {[
+                      {
+                        id: 'profile',
+                        label: 'Profile settings',
+                        icon: <User size={16} />,
+                      },
+                      {
+                        id: 'bids',
+                        label: 'Bid activity',
+                        icon: <Gavel size={16} />,
+                        count: myBids.length,
+                      },
+                      {
+                        id: 'watchlist',
+                        label: 'Watchlist',
+                        icon: <Heart size={16} />,
+                        count: watchIds.length,
+                      },
+                      {
+                        id: 'wins',
+                        label: 'Won auctions',
+                        icon: <CheckCircle2 size={16} />,
+                        count: myWins.length,
+                      },
+                      {
+                        id: 'notifications',
+                        label: 'Notifications',
+                        icon: <Bell size={16} />,
+                        count: unreadCount,
+                      },
+                    ].map(item => (
+                      <button
+                        key={item.id}
+                        className={accountTab === item.id ? 'active' : ''}
+                        onClick={() => setAccountTab(item.id)}
+                        aria-current={accountTab === item.id ? 'page' : undefined}
+                      >
+                        {item.icon} {item.label}
+                        {Boolean(item.count) && (
+                          <span className="account-nav-count">
+                            {item.count! > 99 ? '99+' : item.count}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </nav>
+                  <div className="account-sidebar-links">
+                    <button onClick={() => go('/seller')}>
+                      <Store size={15} /> Seller studio
+                      <ArrowUpRight size={14} />
+                    </button>
+                    <button onClick={() => go('/sell')}>
+                      <Plus size={15} /> Create a listing
+                      <ArrowUpRight size={14} />
+                    </button>
+                  </div>
+                </aside>
+                <div className="account-main">
+                  {accountTab === 'profile' && (
+                    <section className="detail-panel">
+                      <div className="panel-title">
+                        <h2>Profile settings</h2>
+                        <span>ACCOUNT DETAILS</span>
+                      </div>
+                      <form className="stack-form" onSubmit={saveProfile}>
+                        <label className="field-label">
+                          Display name
+                          <input
+                            value={profileName}
+                            onChange={event =>
+                              setProfileName(event.target.value)
+                            }
+                            minLength={2}
+                            maxLength={60}
+                            required
+                          />
+                        </label>
+                        <label className="field-label">
+                          Email address
+                          <input value={user?.email || ''} disabled />
+                        </label>
+                        <div className="profile-settings-foot">
+                          <span>
+                            Your verified sign-in identity is managed securely
+                            by AppDeploy.
+                          </span>
+                          <button
+                            className="button button-primary"
+                            disabled={busyAction}
+                          >
+                            Save profile
+                          </button>
+                        </div>
+                      </form>
+                    </section>
+                  )}
+                  <section className="detail-panel">
+                    <div className="panel-title">
+                      <h2>
+                        {accountTab === 'bids'
+                          ? 'Bid history'
+                          : accountTab === 'watchlist'
+                            ? 'Your watchlist'
+                            : accountTab === 'wins'
+                              ? 'Won auctions'
+                              : 'Activity snapshot'}
+                      </h2>
+                      <span>LIVE ACCOUNT DATA</span>
+                    </div>
+                    <div className="account-metrics">
+                      <div>
+                        <strong>{myBids.length}</strong>
+                        <small>Accepted bids</small>
+                      </div>
+                      <div>
+                        <strong>{myWins.length}</strong>
+                        <small>Won auctions</small>
+                      </div>
+                      <div>
+                        <strong>{watchIds.length}</strong>
+                        <small>Watched listings</small>
+                      </div>
+                      <div>
+                        <strong>{myListings.length}</strong>
+                        <small>Your listings</small>
+                      </div>
+                    </div>
+                    {accountTab === 'bids' &&
+                      (myBids.length ? (
+                        <div className="simple-activity-list bid-activity-list">
+                          {myBids.slice(0, 15).map(bid => (
+                            <button
+                              key={bid.id}
+                              onClick={() => go('/auction/' + bid.auctionId)}
+                            >
+                              {bid.auctionImage ? (
+                                <img
+                                  className="activity-thumb"
+                                  src={bid.auctionImage}
+                                  alt=""
+                                />
+                              ) : (
+                                <span className="activity-thumb activity-thumb-empty">
+                                  <Gavel size={15} />
+                                </span>
+                              )}
+                              <span className="activity-copy">
+                                <strong>
+                                  {bid.auctionTitle || 'Auction'}
+                                </strong>
+                                <small>
+                                  {money(bid.amount)} ·{' '}
+                                  {timeSince(bid.createdAt)}
+                                  {bid.auctionStatus === 'ended'
+                                    ? ' · closed'
+                                    : bid.auctionStatus === 'active'
+                                      ? ' · live'
+                                      : ''}
+                                </small>
+                              </span>
+                              <ArrowUpRight size={16} />
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <EmptyState
+                          icon={<Gavel size={24} />}
+                          title="No bids yet."
+                          text="When you place a bid, it will appear here with the auction it belongs to."
+                          action="Explore auctions"
+                          onAction={() => go('/explore')}
+                        />
+                      ))}
+                    {accountTab === 'watchlist' &&
+                      (watchlistAuctions.length ? (
+                        <div className="auction-grid account-watch-grid">
+                          {watchlistAuctions.map(item => (
+                            <AuctionCard
+                              key={item.id}
+                              auction={item}
+                              watched
+                              onWatch={toggleWatch}
+                              onOpen={id => go('/auction/' + id)}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <EmptyState
+                          icon={<Heart size={24} />}
+                          title="Your watchlist is empty."
+                          text="Tap the heart on any auction to keep an eye on it from here."
+                          action="Find something good"
+                          onAction={() => go('/explore')}
+                        />
+                      ))}
+                    {accountTab === 'wins' &&
+                      (myWins.length ? (
+                        <div className="simple-activity-list">
+                          {myWins.map(item => (
+                            <button
+                              key={item.id}
+                              onClick={() => go('/auction/' + item.id)}
+                            >
+                              <span className="activity-thumb activity-thumb-win">
+                                <Trophy size={16} />
+                              </span>
+                              <span className="activity-copy">
+                                <strong>{item.title}</strong>
+                                <small>
+                                  Final bid {money(item.currentBid)} ·{' '}
+                                  {item.bidCount}{' '}
+                                  {item.bidCount === 1 ? 'bid' : 'bids'}
+                                </small>
+                              </span>
+                              <ArrowUpRight size={16} />
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <EmptyState
+                          icon={<Trophy size={24} />}
+                          title="No wins yet."
+                          text="Auctions you win will be listed here once they close."
+                          action="Explore auctions"
+                          onAction={() => go('/explore')}
+                        />
+                      ))}
+                    {!['bids', 'watchlist', 'wins'].includes(accountTab) && (
+                      <div className="account-quick-links">
+                        <button onClick={() => setAccountTab('bids')}>
+                          <Gavel size={17} />
+                          <span>
+                            <strong>Bid history</strong>
+                            <small>{myBids.length} accepted bids</small>
+                          </span>
+                          <ChevronRight size={16} />
+                        </button>
+                        <button onClick={() => setAccountTab('watchlist')}>
+                          <Heart size={17} />
+                          <span>
+                            <strong>Watchlist</strong>
+                            <small>{watchIds.length} saved auctions</small>
+                          </span>
+                          <ChevronRight size={16} />
+                        </button>
+                        <button onClick={() => setAccountTab('wins')}>
+                          <Trophy size={17} />
+                          <span>
+                            <strong>Won auctions</strong>
+                            <small>{myWins.length} wins to date</small>
+                          </span>
+                          <ChevronRight size={16} />
+                        </button>
+                      </div>
+                    )}
+                  </section>
+                  {accountTab === 'notifications' && (
+                  <section className="detail-panel">
+                    <div className="panel-title">
+                      <h2>Notifications</h2>
+                      <span>{unreadCount} UNREAD</span>
+                    </div>
+                    <div className="push-row">
+                      <div>
+                        <strong>Device alerts</strong>
+                        <small>
+                          Receive outbid and winner alerts when supported by
+                          this browser.
+                        </small>
+                      </div>
+                      <button
+                        className="button button-outline"
+                        onClick={() => void enablePush()}
+                        disabled={pushBusy}
+                      >
+                        {pushBusy
+                          ? 'Enabling…'
+                          : pushEnabled
+                            ? 'Enabled'
+                            : 'Enable push'}
+                      </button>
+                    </div>
+                    {notices.length ? (
+                      <div className="simple-activity-list">
+                        {notices.slice(0, 8).map(notice => (
+                          <button
+                            key={notice.id}
+                            onClick={() => {
+                              void markRead(notice);
+                              if (notice.auctionId)
+                                go('/auction/' + notice.auctionId);
+                            }}
+                          >
+                            <span>
+                              <strong>{notice.title}</strong>
+                              <small>{notice.message}</small>
+                            </span>
+                            {!notice.read && <span className="unread-pip" />}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <EmptyState
+                        icon={<Bell size={24} />}
+                        title="Nothing new right now."
+                        text="Outbid alerts, wins and listing updates will land here."
+                      />
+                    )}
+                    {unreadCount > 0 && (
+                      <button
+                        className="button button-outline account-mark-read"
+                        onClick={() => void markAllRead()}
+                        disabled={busyAction}
+                      >
+                        <CheckCheck size={15} /> Mark all as read
+                      </button>
+                    )}
+                  </section>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {path === '/admin' && (
+          <section className="page-wrap admin-page">
+            {!session?.isAdmin ? (
+              <div className="sign-in-prompt">
+                <ShieldCheck size={30} />
+                <h2>Admin access only</h2>
+                <p>
+                  This control room is restricted to the BidPH app owner and
+                  assigned administrators.
+                </p>
+                {!user && (
+                  <button
+                    className="button button-primary"
+                    onClick={() => void signIn()}
+                  >
+                    Sign in
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="dashboard-heading">
+                  <div>
+                    <div className="section-kicker">MARKETPLACE OPERATIONS</div>
+                    <h1>
+                      Control <em>room.</em>
+                    </h1>
+                    <p>
+                      Review listings, protect the marketplace and keep an
+                      auditable record of admin actions.
+                    </p>
+                  </div>
+                  <span className="admin-access-pill">
+                    <ShieldCheck size={15} />{' '}
+                    {session.staffRole?.role || 'admin'} access
+                  </span>
+                </div>
+                <div className="admin-tabs">
+                  {[
+                    'overview',
+                    'listings',
+                    'users',
+                    'reports',
+                    'disputes',
+                    'categories',
+                    'audit',
+                  ].map(tab => (
+                    <button
+                      key={tab}
+                      className={adminTab === tab ? 'active' : ''}
+                      onClick={() => setAdminTab(tab)}
+                    >
+                      {tab === 'overview'
+                        ? 'Overview'
+                        : tab === 'listings'
+                          ? 'Auction moderation'
+                          : tab === 'users'
+                            ? 'Users'
+                            : tab === 'reports'
+                              ? 'Reports'
+                              : tab === 'disputes'
+                                ? 'Disputes'
+                                : tab === 'categories'
+                                  ? 'Categories'
+                                  : 'Audit log'}
+                    </button>
+                  ))}
+                </div>
+
+                {adminTab === 'overview' && adminOverview && (
+                  <>
+                    <div className="dashboard-stats admin-stats">
+                      <div>
+                        <small>Profiles loaded</small>
+                        <strong>
+                          {String(adminOverview.profilesLoaded ?? 0)}
+                        </strong>
+                        <span>Latest 100 profile records</span>
+                      </div>
+                      <div>
+                        <small>Pending approval</small>
+                        <strong>
+                          {String(adminOverview.pendingApproval ?? 0)}
+                        </strong>
+                        <span>Listings waiting for review</span>
+                      </div>
+                      <div>
+                        <small>Live auctions</small>
+                        <strong>
+                          {String(adminOverview.activeAuctions ?? 0)}
+                        </strong>
+                        <span>Currently accepting bids</span>
+                      </div>
+                      <div>
+                        <small>Open concerns</small>
+                        <strong>
+                          {Number(adminOverview.openReports || 0) +
+                            Number(adminOverview.openDisputes || 0)}
+                        </strong>
+                        <span>Reports and disputes</span>
+                      </div>
+                    </div>
+                    <div className="admin-two-col">
+                      <section className="detail-panel">
+                        <div className="panel-title">
+                          <h2>Needs your attention</h2>
+                          <span>OPEN QUEUES</span>
+                        </div>
+                        <button
+                          className="admin-queue-link"
+                          onClick={() => setAdminTab('listings')}
+                        >
+                          <span>
+                            <Package size={17} /> Listing approvals
+                          </span>
+                          <strong>
+                            {String(adminOverview.pendingApproval ?? 0)}{' '}
+                            <ChevronRight size={16} />
+                          </strong>
+                        </button>
+                        <button
+                          className="admin-queue-link"
+                          onClick={() => setAdminTab('reports')}
+                        >
+                          <span>
+                            <Eye size={17} /> User reports
+                          </span>
+                          <strong>
+                            {String(adminOverview.openReports ?? 0)}{' '}
+                            <ChevronRight size={16} />
+                          </strong>
+                        </button>
+                        <button
+                          className="admin-queue-link"
+                          onClick={() => setAdminTab('disputes')}
+                        >
+                          <span>
+                            <ShieldCheck size={17} /> Dispute cases
+                          </span>
+                          <strong>
+                            {String(adminOverview.openDisputes ?? 0)}{' '}
+                            <ChevronRight size={16} />
+                          </strong>
+                        </button>
+                      </section>
+                      <section className="detail-panel">
+                        <div className="panel-title">
+                          <h2>Recent admin activity</h2>
+                          <span>AUDIT TRAIL</span>
+                        </div>
+                        {(
+                          (adminOverview.recentActivity as Record<
+                            string,
+                            unknown
+                          >[]) || []
+                        ).length ? (
+                          (
+                            adminOverview.recentActivity as Record<
+                              string,
+                              unknown
+                            >[]
+                          )
+                            .slice(0, 6)
+                            .map(item => (
+                              <div
+                                className="audit-row"
+                                key={String(item.id || item.createdAt)}
+                              >
+                                <span className="audit-marker">
+                                  <Check size={13} />
+                                </span>
+                                <span>
+                                  <strong>
+                                    {String(item.action || 'Admin action')}
+                                  </strong>
+                                  <small>
+                                    {String(item.targetId || '')} ·{' '}
+                                    {item.createdAt
+                                      ? timeSince(Number(item.createdAt))
+                                      : ''}
+                                  </small>
+                                </span>
+                              </div>
+                            ))
+                        ) : (
+                          <p className="muted">
+                            Admin actions will appear here as the marketplace is
+                            moderated.
+                          </p>
+                        )}
+                      </section>
+                    </div>
+                  </>
+                )}
+
+                {adminTab === 'listings' && (
+                  <div className="admin-record-list">
+                    {adminAuctions.map(item => (
+                      <div className="admin-listing-row" key={item.id}>
+                        <div className="admin-thumb">
+                          <ProductVisual auction={item} />
+                        </div>
+                        <div className="admin-record-main">
+                          <strong>{item.title}</strong>
+                          <small>
+                            {item.sellerName} · {item.categoryName} ·{' '}
+                            {compactDate(item.createdAt)}
+                          </small>
+                          <span
+                            className={'status-label status-' + item.status}
+                          >
+                            {item.status}
+                          </span>
+                        </div>
+                        <div className="admin-record-price">
+                          <strong>{money(item.currentBid)}</strong>
+                          <small>{item.bidCount} bids</small>
+                        </div>
+                        <div className="admin-row-actions">
+                          <button
+                            className="button button-quiet"
+                            onClick={() => go('/auction/' + item.id)}
+                          >
+                            Preview
+                          </button>
+                          {item.status === 'pending' && (
+                            <>
+                              <button
+                                className="button button-primary"
+                                disabled={busyAction}
+                                onClick={() =>
+                                  void performAdminAction(
+                                    '/api/admin/auctions/' + item.id,
+                                    'put',
+                                    { action: 'approve' }
+                                  )
+                                }
+                              >
+                                Approve
+                              </button>
+                              <button
+                                className="button button-danger"
+                                disabled={busyAction}
+                                onClick={() =>
+                                  void performAdminAction(
+                                    '/api/admin/auctions/' + item.id,
+                                    'put',
+                                    {
+                                      action: 'reject',
+                                      note: 'Does not meet listing standards.',
+                                    }
+                                  )
+                                }
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                          {item.status === 'active' && (
+                            <button
+                              className="button button-danger"
+                              disabled={busyAction}
+                              onClick={() =>
+                                void performAdminAction(
+                                  '/api/admin/auctions/' + item.id,
+                                  'put',
+                                  {
+                                    action: 'remove',
+                                    note: 'Removed by marketplace moderation.',
+                                  }
+                                )
+                              }
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {adminTab === 'users' && (
+                  <div className="admin-record-list">
+                    {adminUsers.map(profile => (
+                      <div className="admin-user-row" key={profile.id}>
+                        <Avatar name={profile.name} image={profile.avatarUrl} />
+                        <div className="admin-record-main">
+                          <strong>{profile.name}</strong>
+                          <small>
+                            {profile.email} · {profile.accountType} · Joined{' '}
+                            {compactDate(profile.createdAt)}
+                          </small>
+                          <span
+                            className={
+                              profile.isSuspended
+                                ? 'status-label status-removed'
+                                : 'status-label status-active'
+                            }
+                          >
+                            {profile.isSuspended ? 'suspended' : 'active'}
+                          </span>
+                        </div>
+                        <div className="admin-row-actions">
+                          {profile.id !== user?.userId && (
+                            <button
+                              className={
+                                profile.isSuspended
+                                  ? 'button button-outline'
+                                  : 'button button-danger'
+                              }
+                              disabled={busyAction}
+                              onClick={() =>
+                                void performAdminAction(
+                                  '/api/admin/users/' + profile.id,
+                                  'put',
+                                  { suspended: !profile.isSuspended }
+                                )
+                              }
+                            >
+                              {profile.isSuspended
+                                ? 'Reactivate'
+                                : 'Suspend account'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {adminTab === 'reports' && (
+                  <div className="admin-record-list">
+                    {adminReports.length ? (
+                      adminReports.map(item => (
+                        <div className="admin-case-row" key={String(item.id)}>
+                          <div className="admin-record-main">
+                            <strong>
+                              {String(item.auctionTitle || 'Reported listing')}
+                            </strong>
+                            <small>
+                              {String(item.reason || '')} ·{' '}
+                              {item.createdAt
+                                ? timeSince(Number(item.createdAt))
+                                : ''}
+                            </small>
+                            <p>
+                              {String(
+                                item.details || 'No additional detail provided.'
+                              )}
+                            </p>
+                            <span
+                              className={
+                                'status-label status-' + String(item.status)
+                              }
+                            >
+                              {String(item.status)}
+                            </span>
+                          </div>
+                          <div className="admin-row-actions">
+                            <button
+                              className="button button-outline"
+                              onClick={() =>
+                                go('/auction/' + String(item.auctionId))
+                              }
+                            >
+                              Open listing
+                            </button>
+                            {item.status !== 'resolved' &&
+                              item.status !== 'dismissed' && (
+                                <>
+                                  <button
+                                    className="button button-primary"
+                                    onClick={() =>
+                                      void performAdminAction(
+                                        '/api/admin/reports/' + String(item.id),
+                                        'put',
+                                        { status: 'resolved' }
+                                      )
+                                    }
+                                  >
+                                    Resolve
+                                  </button>
+                                  <button
+                                    className="button button-quiet"
+                                    onClick={() =>
+                                      void performAdminAction(
+                                        '/api/admin/reports/' + String(item.id),
+                                        'put',
+                                        { status: 'dismissed' }
+                                      )
+                                    }
+                                  >
+                                    Dismiss
+                                  </button>
+                                </>
+                              )}
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <EmptyState
+                        icon={<CheckCircle2 size={22} />}
+                        title="No open reports."
+                        text="New reports from members will appear here."
+                      />
+                    )}
+                  </div>
+                )}
+
+                {adminTab === 'disputes' && (
+                  <div className="admin-record-list">
+                    {adminDisputes.length ? (
+                      adminDisputes.map(item => (
+                        <div className="admin-case-row" key={String(item.id)}>
+                          <div className="admin-record-main">
+                            <strong>
+                              {String(item.auctionTitle || 'Auction dispute')}
+                            </strong>
+                            <small>
+                              {String(item.reason || '')} ·{' '}
+                              {item.createdAt
+                                ? timeSince(Number(item.createdAt))
+                                : ''}
+                            </small>
+                            <p>{String(item.details || '')}</p>
+                            <span
+                              className={
+                                'status-label status-' + String(item.status)
+                              }
+                            >
+                              {String(item.status)}
+                            </span>
+                          </div>
+                          <div className="admin-row-actions">
+                            <button
+                              className="button button-outline"
+                              onClick={() =>
+                                go('/auction/' + String(item.auctionId))
+                              }
+                            >
+                              Open auction
+                            </button>
+                            {item.status !== 'resolved' &&
+                              item.status !== 'closed' && (
+                                <button
+                                  className="button button-primary"
+                                  onClick={() =>
+                                    void performAdminAction(
+                                      '/api/admin/disputes/' + String(item.id),
+                                      'put',
+                                      {
+                                        status: 'resolved',
+                                        resolution:
+                                          'Reviewed by BidPH support.',
+                                      }
+                                    )
+                                  }
+                                >
+                                  Resolve case
+                                </button>
+                              )}
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <EmptyState
+                        icon={<ShieldCheck size={22} />}
+                        title="No disputes in the queue."
+                        text="Cases opened by auction participants will appear here."
+                      />
+                    )}
+                  </div>
+                )}
+
+                {adminTab === 'categories' && (
+                  <section className="detail-panel category-admin">
+                    <div className="panel-title">
+                      <h2>Manage categories</h2>
+                      <span>MARKETPLACE TAXONOMY</span>
+                    </div>
+                    <form onSubmit={addCategory} className="inline-add">
+                      <input
+                        value={categoryName}
+                        onChange={event => setCategoryName(event.target.value)}
+                        placeholder="New category name"
+                        required
+                        minLength={2}
+                        maxLength={40}
+                      />
+                      <button
+                        className="button button-primary"
+                        disabled={busyAction}
+                      >
+                        <Plus size={15} /> Add category
+                      </button>
+                    </form>
+                    <div className="category-admin-list">
+                      {categories.map(category => (
+                        <div key={category.id}>
+                          <span>
+                            <Tag size={16} /> {category.name}
+                          </span>
+                          <button
+                            className="button button-quiet"
+                            onClick={() =>
+                              void performAdminAction(
+                                '/api/admin/categories/' + category.id,
+                                'delete'
+                              )
+                            }
+                          >
+                            Archive
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {adminTab === 'audit' && (
+                  <section className="detail-panel">
+                    <div className="panel-title">
+                      <h2>Audit log</h2>
+                      <span>RECENT ADMIN ACTIONS</span>
+                    </div>
+                    {auditLogs.length ? (
+                      auditLogs.map(item => (
+                        <div
+                          className="audit-row audit-row-full"
+                          key={String(item.id)}
+                        >
+                          <span className="audit-marker">
+                            <Check size={13} />
+                          </span>
+                          <span>
+                            <strong>
+                              {String(item.action || 'Admin action')}
+                            </strong>
+                            <small>
+                              Actor {String(item.actorId || '')} · Target{' '}
+                              {String(item.targetId || '')} ·{' '}
+                              {item.createdAt
+                                ? new Date(
+                                    Number(item.createdAt)
+                                  ).toLocaleString('en-PH')
+                                : ''}
+                            </small>
+                          </span>
+                        </div>
+                      ))
+                    ) : (
+                      <p className="muted">
+                        No admin actions have been recorded yet.
+                      </p>
+                    )}
+                  </section>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {path === '/how-it-works' && (
+          <section className="page-wrap how-page">
+            <div className="page-intro">
+              <div className="section-kicker">CLEAR RULES. BETTER BIDDING.</div>
+              <h1>
+                How BidPH <em>works.</em>
+              </h1>
+              <p>Everything you need to know before your first bid.</p>
+            </div>
+            <div className="how-grid">
+              <div>
+                <span>01</span>
+                <Search size={23} />
+                <h2>Discover</h2>
+                <p>
+                  Browse active listings, inspect the photos and description,
+                  and review the seller's profile before bidding.
+                </p>
+              </div>
+              <div>
+                <span>02</span>
+                <Heart size={23} />
+                <h2>Keep watch</h2>
+                <p>
+                  Save listings to your watchlist and follow the current bid,
+                  accepted bid history and actual closing time.
+                </p>
+              </div>
+              <div>
+                <span>03</span>
+                <Gavel size={23} />
+                <h2>Make a bid</h2>
+                <p>
+                  Choose a quick increment or enter your own amount. The server
+                  checks the live price and minimum increment before accepting
+                  it.
+                </p>
+              </div>
+              <div>
+                <span>04</span>
+                <CheckCircle2 size={23} />
+                <h2>Close fairly</h2>
+                <p>
+                  When the clock reaches zero, the highest accepted bidder is
+                  recorded as the winner. No wallet or in-app payment is
+                  collected.
+                </p>
+              </div>
+            </div>
+            <div className="how-note">
+              <ShieldCheck size={20} />
+              <div>
+                <strong>Payments stay offline in this first release.</strong>
+                <p>
+                  Buyers and sellers coordinate the handover and payment
+                  directly. BidPH records auction activity, not money transfers
+                  or escrow.
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {path.startsWith('/seller-profile/') && (
+          <section className="page-wrap seller-profile-page">
+            <button className="back-link" onClick={() => go('/explore')}>
+              <ArrowLeft size={16} /> Back to the market
+            </button>
+            {sellerProfileLoading ? (
+              <div className="seller-profile-skeleton" aria-busy="true">
+                <div className="skeleton-block skeleton-avatar" />
+                <div className="skeleton-block skeleton-line skeleton-line-medium" />
+                <div className="skeleton-block skeleton-line skeleton-line-short" />
+              </div>
+            ) : !sellerProfile ? (
+              <EmptyState
+                icon={<Store size={24} />}
+                title="Seller not found."
+                text="This seller may no longer be active on BidPH."
+                action="Browse auctions"
+                onAction={() => go('/explore')}
+              />
+            ) : (
+              <>
+                <div className="seller-hero">
+                  <div className="seller-hero-main">
+                    <Avatar
+                      name={sellerProfile.name}
+                      image={sellerProfile.avatarUrl}
+                      size="large"
+                    />
+                    <div>
+                      <div className="section-kicker">VERIFIED SELLER</div>
+                      <h1>{sellerProfile.name}</h1>
+                      <StarRating
+                        value={sellerProfile.ratingAverage}
+                        count={sellerProfile.ratingCount}
+                        size={15}
+                      />
+                      <p className="seller-since">
+                        <CalendarDays size={14} /> Member since{' '}
+                        {fullDate(sellerProfile.memberSince)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="seller-hero-stats">
+                    <div>
+                      <strong>{sellerProfile.activeListings || 0}</strong>
+                      <small>Live listings</small>
+                    </div>
+                    <div>
+                      <strong>{sellerProfile.completedSales}</strong>
+                      <small>Completed sales</small>
+                    </div>
+                    <div>
+                      <strong>{sellerProfile.ratingCount}</strong>
+                      <small>Buyer ratings</small>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="seller-profile-tabs" role="tablist">
+                  {[
+                    { id: 'active', label: 'Live listings' },
+                    { id: 'ended', label: 'Completed' },
+                    { id: 'feedback', label: 'Feedback' },
+                  ].map(tab => (
+                    <button
+                      key={tab.id}
+                      role="tab"
+                      aria-selected={sellerTab === tab.id}
+                      className={sellerTab === tab.id ? 'active' : ''}
+                      onClick={() => setSellerTab(tab.id)}
+                    >
+                      {tab.label}
+                      <span>
+                        {tab.id === 'active'
+                          ? sellerProfileActiveListings.length
+                          : tab.id === 'ended'
+                            ? sellerProfileEndedListings.length
+                            : sellerProfile.feedback.length}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                {sellerTab === 'active' &&
+                  (sellerProfileActiveListings.length ? (
+                    <div className="auction-grid">
+                      {sellerProfileActiveListings.map(item => (
+                        <AuctionCard
+                          key={item.id}
+                          auction={item}
+                          watched={watchIds.includes(item.id)}
+                          onWatch={toggleWatch}
+                          onOpen={id => go('/auction/' + id)}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={<Store size={24} />}
+                      title="No live listings right now."
+                      text="This seller has nothing on the block at the moment. Check back soon."
+                      action="Explore other auctions"
+                      onAction={() => go('/explore')}
+                    />
+                  ))}
+
+                {sellerTab === 'ended' &&
+                  (sellerProfileEndedListings.length ? (
+                    <div className="seller-ended-list">
+                      {sellerProfileEndedListings.map(item => (
+                        <button
+                          key={item.id}
+                          onClick={() => go('/auction/' + item.id)}
+                        >
+                          <span className="seller-ended-visual">
+                            <ProductVisual auction={item} />
+                          </span>
+                          <span className="seller-ended-copy">
+                            <strong>{item.title}</strong>
+                            <small>
+                              {item.categoryName} · {item.bidCount}{' '}
+                              {item.bidCount === 1 ? 'bid' : 'bids'}
+                            </small>
+                          </span>
+                          <span className="seller-ended-result">
+                            <small>Final bid</small>
+                            <strong>{money(item.currentBid)}</strong>
+                          </span>
+                          <ArrowUpRight size={16} />
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={<Package size={24} />}
+                      title="No completed auctions yet."
+                      text="Completed sales will appear here once this seller's auctions close."
+                    />
+                  ))}
+
+                {sellerTab === 'feedback' &&
+                  (sellerProfile.feedback.length ? (
+                    <div className="feedback-list">
+                      {sellerProfile.feedback.map(entry => (
+                        <article key={entry.id} className="feedback-card">
+                          <div className="feedback-head">
+                            <StarRating value={entry.rating} size={14} />
+                            <small>{compactDate(entry.createdAt)}</small>
+                          </div>
+                          <p>{entry.comment}</p>
+                          <small className="feedback-source">
+                            {entry.auctionTitle}
+                          </small>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={<Star size={24} />}
+                      title="No feedback yet."
+                      text="Buyer feedback is collected after completed auctions."
+                    />
+                  ))}
+              </>
+            )}
+          </section>
+        )}
+      </main>
+
+      <footer className="site-footer">
+        <div className="footer-top">
+          <a href="#/home" className="brand-lockup">
+            <span className="brand-mark">
+              <Gavel size={19} />
+            </span>
+            <span className="brand-word">
+              bid<span>ph</span>
+              <i>.</i>
+            </span>
+          </a>
+          <p>
+            A marketplace for good finds and fair bidding, made for the
+            Philippines.
+          </p>
+          <div className="footer-links">
+            <a href="#/explore">Explore</a>
+            <a href="#/sell">Sell on BidPH</a>
+            <a href="#/how-it-works">How it works</a>
+            {session?.isAdmin && <a href="#/admin">Admin</a>}
+          </div>
+        </div>
+        <div className="footer-bottom">
+          <span>© {new Date().getFullYear()} BidPH. All rights reserved.</span>
+          <span>
+            Built for the Philippines <span className="footer-star">✳</span> PHP
+            · No wallet · No online payments
+          </span>
+        </div>
+      </footer>
+
+      {searchOpen && (
+        <div
+          className="palette-overlay"
+          onMouseDown={() => setSearchOpen(false)}
+        >
+          <div
+            className="palette"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Search BidPH"
+            onMouseDown={event => event.stopPropagation()}
+          >
+            <div className="palette-input-row">
+              <Search size={18} />
+              <input
+                ref={paletteInputRef}
+                value={globalQuery}
+                onChange={event => setGlobalQuery(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    setGlobalActive(current =>
+                      Math.min(current + 1, Math.max(globalResults.length - 1, 0))
+                    );
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    setGlobalActive(current => Math.max(current - 1, 0));
+                  } else if (event.key === 'Enter') {
+                    event.preventDefault();
+                    const chosen = globalResults[globalActive];
+                    if (chosen) {
+                      openSearchResult(chosen);
+                    } else if (globalQuery.trim()) {
+                      rememberSearch(globalQuery);
+                      setSearch(globalQuery.trim());
+                      go('/explore');
+                    }
+                  }
+                }}
+                placeholder="Search auctions, categories, sellers…"
+                aria-label="Search auctions"
+                role="combobox"
+                aria-expanded="true"
+                aria-controls="palette-results"
+                aria-autocomplete="list"
+                aria-activedescendant={
+                  globalResults.length
+                    ? 'palette-result-' + globalActive
+                    : undefined
+                }
+              />
+              <kbd>ESC</kbd>
+            </div>
+            <div
+              className="palette-body"
+              id="palette-results"
+              role="listbox"
+              aria-label="Search results"
+            >
+              {globalLoading ? (
+                <div className="palette-loading">
+                  <Loader2 size={18} className="spin" /> Searching the market…
+                </div>
+              ) : globalQuery.trim() ? (
+                globalResults.length ? (
+                  <>
+                    <div className="palette-group-label">
+                      Live auctions · {globalResults.length}
+                    </div>
+                    {globalResults.slice(0, 7).map((item, index) => (
+                      <button
+                        key={item.id}
+                        id={'palette-result-' + index}
+                        role="option"
+                        aria-selected={index === globalActive}
+                        className={
+                          'palette-result' +
+                          (index === globalActive ? ' active' : '')
+                        }
+                        onMouseEnter={() => setGlobalActive(index)}
+                        onClick={() => openSearchResult(item)}
+                      >
+                        <span className="palette-thumb">
+                          {item.images?.[0] ? (
+                            <img src={item.images[0]} alt="" />
+                          ) : (
+                            <Gavel size={15} />
+                          )}
+                        </span>
+                        <span className="palette-result-copy">
+                          <strong>{item.title}</strong>
+                          <small>
+                            {item.categoryName} · {money(item.currentBid)} ·{' '}
+                            {item.bidCount}{' '}
+                            {item.bidCount === 1 ? 'bid' : 'bids'}
+                          </small>
+                        </span>
+                        <Countdown endAt={item.endAt} />
+                      </button>
+                    ))}
+                    <button
+                      className="palette-see-all"
+                      onClick={() => {
+                        rememberSearch(globalQuery);
+                        setSearch(globalQuery.trim());
+                        go('/explore');
+                      }}
+                    >
+                      See all results for “{globalQuery.trim()}”
+                      <ArrowRight size={15} />
+                    </button>
+                  </>
+                ) : (
+                  <div className="palette-empty">
+                    <SearchX size={26} />
+                    <strong>No live auctions match that.</strong>
+                    <p>
+                      Try a broader phrase, or browse a category instead.
+                    </p>
+                    <div className="palette-suggestions">
+                      {categories.slice(0, 4).map(category => (
+                        <button
+                          key={category.id}
+                          onClick={() => {
+                            setCategoryFilter(category.id);
+                            go('/explore');
+                          }}
+                        >
+                          {category.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              ) : (
+                <>
+                  {recentSearches.length > 0 && (
+                    <>
+                      <div className="palette-group-label">Recent searches</div>
+                      <div className="palette-chips">
+                        {recentSearches.map(term => (
+                          <button
+                            key={term}
+                            onClick={() => setGlobalQuery(term)}
+                          >
+                            <Clock3 size={13} /> {term}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                  <div className="palette-group-label">Browse categories</div>
+                  <div className="palette-categories">
+                    {categories.slice(0, 8).map(category => (
+                      <button
+                        key={category.id}
+                        onClick={() => {
+                          setCategoryFilter(category.id);
+                          go('/explore');
+                        }}
+                      >
+                        <Tag size={14} />
+                        {category.name}
+                        <ChevronRight size={14} />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="palette-shortcuts">
+                    <span>
+                      <kbd>↑</kbd>
+                      <kbd>↓</kbd> to move
+                    </span>
+                    <span>
+                      <kbd>↵</kbd> to open
+                    </span>
+                    <span>
+                      <kbd>esc</kbd> to close
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="palette-footer">
+              <span>
+                <Command size={12} />K anywhere to search
+              </span>
+              <span>Live listings only</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lightboxIndex !== null && currentImages.length > 0 && (
+        <div
+          className="lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Listing photos"
+          onMouseDown={() => setLightboxIndex(null)}
+        >
+          <button
+            className="lightbox-close"
+            onClick={() => setLightboxIndex(null)}
+            aria-label="Close photo viewer"
+          >
+            <X size={20} />
+          </button>
+          {currentImages.length > 1 && (
+            <>
+              <button
+                className="lightbox-arrow lightbox-prev"
+                onClick={() =>
+                  setLightboxIndex(current =>
+                    current === null
+                      ? 0
+                      : (current - 1 + currentImages.length) %
+                        currentImages.length
+                  )
+                }
+                aria-label="Previous photo"
+              >
+                <ChevronLeft size={24} />
+              </button>
+              <button
+                className="lightbox-arrow lightbox-next"
+                onClick={() =>
+                  setLightboxIndex(current =>
+                    current === null
+                      ? 0
+                      : (current + 1) % currentImages.length
+                  )
+                }
+                aria-label="Next photo"
+              >
+                <ChevronRight size={24} />
+              </button>
+            </>
+          )}
+          <figure onMouseDown={event => event.stopPropagation()}>
+            <img
+              src={currentImages[lightboxIndex]}
+              alt={
+                (selectedAuction?.title || 'Listing photo') +
+                ' ' +
+                (lightboxIndex + 1)
+              }
+            />
+            <figcaption>
+              <span>{selectedAuction?.title}</span>
+              <span>
+                {lightboxIndex + 1} / {currentImages.length}
+              </span>
+            </figcaption>
+          </figure>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(withdrawTarget)}
+        title="Withdraw this listing?"
+        message={
+          withdrawTarget
+            ? '“' +
+              withdrawTarget.title +
+              '” will be removed from the marketplace. Listings with no bids can be withdrawn, and this cannot be undone.'
+            : ''
+        }
+        confirmLabel="Withdraw listing"
+        busy={busyAction}
+        onCancel={() => setWithdrawTarget(null)}
+        onConfirm={() => {
+          if (withdrawTarget) void withdrawAuction(withdrawTarget);
+        }}
+      />
+
+      {toast && (
+        <div className="toast-message" role="status" aria-live="polite">
+          <span>
+            <CheckCircle2 size={17} />
+          </span>
+          {toast}
+          <button onClick={() => setToast('')} aria-label="Dismiss message">
+            <X size={15} />
+          </button>
+        </div>
+      )}
+      {user &&
+        (path === '/home' ||
+          path === '/explore' ||
+          path.startsWith('/auction/')) && (
+          <button
+            className="live-connection-pill"
+            onClick={() => setConnectionRetry(value => value + 1)}
+            title="Reconnect live auction updates"
+          >
+            <span className={liveReady ? 'live-dot' : 'offline-dot'} />
+            {liveReady ? 'LIVE CONNECTED' : 'RECONNECT LIVE'}
+          </button>
+        )}
+    </div>
+  );
+}
+
+async function compressImage(
+  file: File
+): Promise<{ base64: string; contentType: string }> {
+  const source = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image'));
+    reader.onload = () => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Unsupported image format'));
+      image.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+  const maxDimension = 1500;
+  const ratio = Math.min(
+    1,
+    maxDimension / Math.max(source.width, source.height)
+  );
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(source.width * ratio));
+  canvas.height = Math.max(1, Math.round(source.height * ratio));
+  const context = canvas.getContext('2d');
+  if (!context)
+    throw new Error('Image compression is unavailable in this browser');
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>(resolve =>
+    canvas.toBlob(resolve, 'image/jpeg', 0.82)
+  );
+  if (!blob) throw new Error('Image compression failed');
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not prepare image'));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(blob);
+  });
+  return { base64: dataUrl.split(',')[1], contentType: 'image/jpeg' };
+}
+
+export default App;

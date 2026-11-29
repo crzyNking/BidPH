@@ -1,0 +1,9 @@
+[
+  {
+    "name": "auction-close-sweep",
+    "cron": "*/5 * * * *",
+    "handler": "auctionCloseSweep",
+    "timezone": "UTC",
+    "payload": {}
+  }
+]

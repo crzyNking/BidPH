@@ -1,0 +1,110 @@
+[
+  {
+    "name": "Sign in and protect private account actions",
+    "sanity": true,
+    "viewport": "desktop",
+    "covers": [
+      "Google and email-link authentication",
+      "session restoration after redirect",
+      "anonymous users cannot create auctions or bid",
+      "private watchlist and notification data are scoped to the signed-in user"
+    ],
+    "description": "Verifies a member can authenticate, restore their session, and access only their own account data while anonymous write actions are blocked.",
+    "steps": [
+      "Open BidPH and browse the live marketplace without signing in",
+      "Attempt to save an auction or open the seller listing form",
+      "Sign in using one of the configured providers",
+      "Open the account page and add an auction to the watchlist",
+      "Refresh the page and reopen the account watchlist"
+    ],
+    "expected": "Anonymous write actions require sign-in. After authentication, the saved listing remains in that member's watchlist after refresh and private account data is not exposed to another user."
+  },
+  {
+    "name": "Complete listing review and the timed auction lifecycle",
+    "viewport": "desktop",
+    "covers": [
+      "seller creates an auction with up to 8 uploaded images",
+      "listing validation and 1-to-30-day duration constraints",
+      "new listing remains pending until an admin approves it",
+      "admin approval starts the persisted auction countdown",
+      "seller dashboard shows listing status and bid activity",
+      "auction closing and winner determination",
+      "seller reputation feedback after a completed auction"
+    ],
+    "description": "Follows a seller listing from submission through moderation, live auction, scheduled close and winner feedback.",
+    "steps": [
+      "Sign in as Seller A and submit a listing with a title, description, category, starting bid, minimum increment and 7-day duration",
+      "Verify the listing appears as Pending review and does not accept bids",
+      "Sign in as the BidPH app owner or an Admin and approve the listing",
+      "Verify the listing becomes Active and its end timestamp is set from the approval time",
+      "Place valid bids from eligible buyer accounts and wait until the persisted end timestamp has passed",
+      "Run or await the scheduled auction close sweep, then open the completed listing as the winning buyer",
+      "Submit a 1-to-5-star seller rating"
+    ],
+    "expected": "The listing is not live before approval. Approval starts its real end timestamp, bids are accepted only while active, the highest accepted bidder is recorded as winner at close, and the winner can submit one seller rating."
+  },
+  {
+    "name": "Accept valid bids atomically and broadcast outbid updates",
+    "viewport": "desktop",
+    "covers": [
+      "server-side bid amount and minimum increment validation",
+      "seller cannot bid on their own listing",
+      "transaction-safe bid receipt and auction price update",
+      "simultaneous conflicting bids cannot overwrite the accepted highest bid",
+      "real-time cross-client auction updates",
+      "persistent outbid notification and optional device push"
+    ],
+    "description": "Verifies competing buyers see consistent auction state and that an outbid event is durable.",
+    "steps": [
+      "Sign in as Buyer A in one browser session and Buyer B in a second session",
+      "Open the same approved live auction in both sessions",
+      "Submit two bids close together that reference the same displayed current bid",
+      "Refresh both sessions and inspect the accepted bid history",
+      "Open Buyer A's notification center after Buyer B's higher bid is accepted"
+    ],
+    "expected": "Only bids that pass the server-side minimum and current-auction checks are committed. The losing concurrent request receives a conflict and updated minimum, both clients converge on the accepted highest bid, and the outbid buyer has a persisted notification."
+  },
+  {
+    "name": "Manage watchlist, bidding history and responsive layouts",
+    "viewport": "mobile",
+    "covers": [
+      "watchlist add and remove persistence",
+      "buyer bid history and won auctions",
+      "responsive marketplace and auction detail layout",
+      "custom and quick bid controls",
+      "seller can edit an eligible listing before the first bid"
+    ],
+    "description": "Exercises buyer and seller account flows on a mobile viewport and checks durable saved activity.",
+    "steps": [
+      "Sign in as a buyer and save a live auction to the watchlist",
+      "Place a valid quick bid and then inspect the bid history",
+      "Remove the auction from the watchlist and refresh the page",
+      "Open the same auction detail on a 375 by 667 viewport and use the custom bid control",
+      "Sign in as the listing seller and edit an eligible listing that has no bids"
+    ],
+    "expected": "Watchlist changes persist after refresh, accepted bids appear in the buyer's history, auction detail and bid controls remain usable on mobile, and only eligible seller-owned listings can be edited."
+  },
+  {
+    "name": "Moderate reports, disputes, users and categories",
+    "viewport": "desktop",
+    "covers": [
+      "non-admins are denied admin routes",
+      "buyers can report another seller's listing",
+      "eligible auction participants can open a dispute after close",
+      "admin can review and resolve reports and disputes",
+      "admin can suspend and reactivate user profiles",
+      "admin category management and audit log persistence",
+      "no online payments or wallet deposits"
+    ],
+    "description": "Checks marketplace safety workflows and verifies that admin actions are role-protected and auditable.",
+    "steps": [
+      "Sign in as a normal buyer and attempt to open the admin control room",
+      "Report a listing that belongs to another seller",
+      "After a completed auction, open a dispute as its seller or winner",
+      "Sign in as the BidPH app owner or an Admin and review the report and dispute queues",
+      "Resolve the report, resolve the dispute, archive a category, and suspend then reactivate a test user",
+      "Open the audit log and inspect the saved moderation actions"
+    ],
+    "expected": "A regular buyer cannot call admin routes. Reports and disputes persist, authorized admins can process them, suspension and category changes are saved, and each admin action appears in the audit log. No wallet, deposit or online-payment flow is present."
+  }
+]
