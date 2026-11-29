@@ -50,7 +50,7 @@ export default function Hero3D() {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = !mobile;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
@@ -135,11 +135,11 @@ export default function Hero3D() {
       pointer.ty = (event.clientY / window.innerHeight - 0.5) * 2;
     };
 
-    const clock = new THREE.Clock();
+    const startedAt = performance.now();
 
     function loop() {
       if (!running || disposed) return;
-      const t = clock.getElapsedTime();
+      const t = (performance.now() - startedAt) / 1000;
       pointer.x += (pointer.tx - pointer.x) * 0.05;
       pointer.y += (pointer.ty - pointer.y) * 0.05;
       stage.rotation.y = pointer.x * 0.12;
