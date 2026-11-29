@@ -64,6 +64,9 @@ type Profile = {
   email: string;
   avatarUrl?: string;
   accountType: 'buyer' | 'seller';
+  phone?: string;
+  city?: string;
+  onboardingComplete?: boolean;
   isSuspended: boolean;
   ratingSum: number;
   ratingCount: number;
@@ -330,6 +333,8 @@ function ConfirmDialog({
   message,
   confirmLabel,
   busy,
+  cancelLabel = 'Keep listing',
+  confirmVariant = 'danger',
   onCancel,
   onConfirm,
 }: {
@@ -338,6 +343,8 @@ function ConfirmDialog({
   message: string;
   confirmLabel: string;
   busy?: boolean;
+  cancelLabel?: string;
+  confirmVariant?: 'danger' | 'primary';
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -373,10 +380,14 @@ function ConfirmDialog({
             onClick={onCancel}
             disabled={busy}
           >
-            Keep listing
+            {cancelLabel}
           </button>
           <button
-            className="button button-danger"
+            className={
+              confirmVariant === 'primary'
+                ? 'button button-primary'
+                : 'button button-danger'
+            }
             onClick={onConfirm}
             disabled={busy}
           >
@@ -570,7 +581,16 @@ function App() {
   const [categoryName, setCategoryName] = useState('');
   const [bidAmount, setBidAmount] = useState('');
   const [customBidOpen, setCustomBidOpen] = useState(false);
+  const [pendingBidAmount, setPendingBidAmount] = useState<number | null>(null);
+  const bidCooldownRef = useRef(0);
   const [profileName, setProfileName] = useState('');
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingPhone, setOnboardingPhone] = useState('');
+  const [onboardingCity, setOnboardingCity] = useState('');
+  const [onboardingRole, setOnboardingRole] = useState<'buyer' | 'seller'>('buyer');
+  const [onboardingBusy, setOnboardingBusy] = useState(false);
+  const [onboardingError, setOnboardingError] = useState('');
+  const [signInBusy, setSignInBusy] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [form, setForm] = useState({
@@ -778,6 +798,35 @@ function App() {
     }
   }, [session, toastMessage]);
 
+  const hydrateSignedInUser = useCallback(
+    async (restored: {
+      userId: string;
+      email?: string;
+      name?: string;
+      picture?: string;
+    }) => {
+      const response = await api.get('/api/session');
+      const profile = response.data?.profile || response.data?.data?.profile;
+      if (!profile || typeof profile.name !== 'string') {
+        throw new Error('Unable to load your BidPH profile. Please retry sign in.');
+      }
+      setUser({
+        userId: restored.userId,
+        email: restored.email || '',
+        name: profile.name,
+        picture: profile.avatarUrl || restored.picture,
+      });
+      setSession(response.data as Session);
+      setProfileName(profile.name || '');
+      setOnboardingPhone(profile.phone || '');
+      setOnboardingCity(profile.city || '');
+      setOnboardingRole(profile.accountType || 'buyer');
+      setOnboardingError('');
+      setOnboardingOpen(!profile.onboardingComplete);
+    },
+    []
+  );
+
   useEffect(() => {
     const onHashChange = () => setRoute(window.location.hash || '#/home');
     window.addEventListener('hashchange', onHashChange);
@@ -791,16 +840,7 @@ function App() {
         const restored = await auth.getUser();
         if (cancelled) return;
         if (restored) {
-          const response = await api.get('/api/session');
-          if (cancelled) return;
-          setUser({
-            userId: restored.userId,
-            email: restored.email || '',
-            name: response.data.profile.name,
-            picture: response.data.profile.avatarUrl || restored.picture,
-          });
-          setSession(response.data as Session);
-          setProfileName(response.data.profile.name || '');
+          await hydrateSignedInUser(restored);
         }
       } catch (error) {
         if (!cancelled) toastMessage(getError(error));
@@ -812,7 +852,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [toastMessage]);
+  }, [toastMessage, hydrateSignedInUser]);
 
   useEffect(() => {
     void loadCategories();
@@ -1168,10 +1208,29 @@ function App() {
   }, [path, search, categoryFilter, sort, loadAuctions]);
 
   const signIn = async () => {
+    setSignInBusy(true);
     try {
       await auth.signInWithRedirect();
+      const restored = await auth.getUser();
+      if (restored) await hydrateSignedInUser(restored);
     } catch (error) {
       toastMessage(getError(error));
+    } finally {
+      setSignInBusy(false);
+    }
+  };
+
+  // Explicit Google provider sign-in (Google is configured in appdeploy.auth-login.json).
+  const signInWithGoogle = async () => {
+    setSignInBusy(true);
+    try {
+      await auth.signInWithRedirect();
+      const restored = await auth.getUser();
+      if (restored) await hydrateSignedInUser(restored);
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setSignInBusy(false);
     }
   };
 
@@ -1184,6 +1243,7 @@ function App() {
     setMyListings([]);
     setMyBids([]);
     setMyWins([]);
+    setOnboardingOpen(false);
     go('/home');
     toastMessage('You have signed out.');
   };
@@ -1227,7 +1287,31 @@ function App() {
       toastMessage('Sign in before placing a bid.');
       return;
     }
+    if (selectedAuction.sellerId === user.userId) {
+      toastMessage('You cannot bid on your own listing.');
+      return;
+    }
+    if (selectedAuction.highestBidderId === user.userId) {
+      toastMessage('You are already leading this auction.');
+      setPendingBidAmount(null);
+      return;
+    }
+    if (Date.now() < bidCooldownRef.current) {
+      toastMessage('Please wait a moment before placing another bid.');
+      setPendingBidAmount(null);
+      return;
+    }
+    const minimum =
+      selectedAuction.bidCount
+        ? selectedAuction.currentBid + selectedAuction.minIncrement
+        : selectedAuction.startingBid;
+    if (!Number.isSafeInteger(amount) || amount < minimum) {
+      toastMessage('Your bid must meet the current minimum.');
+      setPendingBidAmount(null);
+      return;
+    }
     setBusyAction(true);
+    bidCooldownRef.current = Date.now() + 2500;
     try {
       await api.post('/api/auctions/' + selectedAuction.id + '/bid', {
         amount,
@@ -1240,6 +1324,7 @@ function App() {
         loadNotifications(),
       ]);
       setCustomBidOpen(false);
+      setPendingBidAmount(null);
     } catch (error) {
       const detail = error as { response?: { data?: { minimumBid?: number } } };
       if (detail?.response?.data?.minimumBid) {
@@ -1255,6 +1340,30 @@ function App() {
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const requestBid = (amount: number) => {
+    if (!user || !selectedAuction) {
+      toastMessage('Sign in before placing a bid.');
+      return;
+    }
+    if (selectedAuction.sellerId === user.userId) {
+      toastMessage('You cannot bid on your own listing.');
+      return;
+    }
+    if (selectedAuction.highestBidderId === user.userId) {
+      toastMessage('You are already leading this auction.');
+      return;
+    }
+    const minimum =
+      selectedAuction.bidCount
+        ? selectedAuction.currentBid + selectedAuction.minIncrement
+        : selectedAuction.startingBid;
+    if (!Number.isSafeInteger(amount) || amount < minimum) {
+      toastMessage('Your bid must meet the current minimum.');
+      return;
+    }
+    setPendingBidAmount(amount);
   };
 
   const uploadListingImages = async (files: File[]) => {
@@ -1468,6 +1577,59 @@ function App() {
     }
   };
 
+  const completeOnboarding = async (event: FormEvent) => {
+    event.preventDefault();
+    const normalizedPhone = onboardingPhone
+      .trim()
+      .replace(/[\s().()-]/g, '');
+    if (profileName.trim().length < 2) {
+      setOnboardingError('Enter your display name.');
+      return;
+    }
+    if (!/^(09\d{9}|\+639\d{9})$/.test(normalizedPhone)) {
+      setOnboardingError('Enter a valid Philippine mobile number.');
+      return;
+    }
+    if (onboardingCity.trim().length < 2) {
+      setOnboardingError('Enter your city or province.');
+      return;
+    }
+    setOnboardingError('');
+    setOnboardingBusy(true);
+    try {
+      const response = await api.put('/api/profile', {
+        name: profileName,
+        phone: normalizedPhone,
+        city: onboardingCity,
+        accountType: onboardingRole,
+        onboardingComplete: true,
+      });
+      const savedProfile =
+        response.data?.profile ||
+        response.data?.data?.profile ||
+        response.data;
+      if (
+        !savedProfile ||
+        typeof savedProfile.name !== 'string' ||
+        savedProfile.onboardingComplete !== true
+      ) {
+        throw new Error('Your profile was not saved. Please try again.');
+      }
+      setSession(current =>
+        current ? { ...current, profile: savedProfile } : current
+      );
+      setUser(current =>
+        current ? { ...current, name: savedProfile.name } : current
+      );
+      setOnboardingOpen(false);
+      toastMessage('Profile setup complete.');
+    } catch (error) {
+      setOnboardingError(getError(error).replaceAll('_', ' '));
+    } finally {
+      setOnboardingBusy(false);
+    }
+  };
+
   const enablePush = async () => {
     setPushBusy(true);
     try {
@@ -1677,6 +1839,11 @@ function App() {
                   : ''
               }
               href="#/explore"
+              aria-current={
+                path === '/explore' || path.startsWith('/auction/')
+                  ? 'page'
+                  : undefined
+              }
             >
               Explore
             </a>
@@ -1828,12 +1995,30 @@ function App() {
                 </div>
               </>
             ) : (
+              <>
+              <button
+                className="button button-google button-signin"
+                onClick={() => void signInWithGoogle()}
+                disabled={signInBusy}
+                aria-label="Continue with Google"
+              >
+                <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true" focusable="false">
+                  <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z"/>
+                  <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18Z"/>
+                  <path fill="#FBBC05" d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33Z"/>
+                  <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.34l2.58-2.58C13.46.9 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58Z"/>
+                </svg>
+                {signInBusy ? 'Opening Google…' : 'Continue with Google'}
+              </button>
               <button
                 className="button button-dark button-signin"
                 onClick={() => void signIn()}
+                disabled={signInBusy}
               >
-                Sign in <ArrowUpRight size={15} />
+                Sign in
+                <ArrowUpRight size={15} />
               </button>
+              </>
             )}
             <button
               className="mobile-menu-button"
@@ -2495,10 +2680,11 @@ function App() {
                             return (
                               <button
                                 key={step}
-                                onClick={() => void placeBid(amount)}
+                                onClick={() => requestBid(amount)}
                                 disabled={
                                   !user ||
                                   currentAuction.sellerId === user.userId ||
+                                  currentAuction.highestBidderId === user.userId ||
                                   busyAction
                                 }
                               >
@@ -2530,6 +2716,7 @@ function App() {
                                     : currentAuction.startingBid
                                 }
                                 step="1"
+                                max="1000000000"
                                 value={bidAmount}
                                 onChange={event =>
                                   setBidAmount(event.target.value)
@@ -2542,14 +2729,17 @@ function App() {
                               disabled={
                                 !user ||
                                 busyAction ||
+                                currentAuction.sellerId === user.userId ||
+                                currentAuction.highestBidderId === user.userId ||
                                 !bidAmount ||
+                                Number(bidAmount) > 1000000000 ||
                                 Number(bidAmount) <
                                   (currentAuction.bidCount
                                     ? currentAuction.currentBid +
                                       currentAuction.minIncrement
                                     : currentAuction.startingBid)
                               }
-                              onClick={() => void placeBid(Number(bidAmount))}
+                              onClick={() => requestBid(Number(bidAmount))}
                             >
                               {busyAction ? 'Submitting…' : 'Place bid'}
                             </button>
@@ -2566,6 +2756,13 @@ function App() {
                             You cannot place bids on your own listing.
                           </p>
                         )}
+                        {user &&
+                          currentAuction.highestBidderId === user.userId && (
+                            <p className="bid-hint bid-hint-leading">
+                              You are currently leading. Wait for an outbid
+                              update before placing another bid.
+                            </p>
+                          )}
                       </div>
                     )}
                     <div className="detail-action-row">
@@ -4853,6 +5050,110 @@ function App() {
         </div>
       )}
 
+      {onboardingOpen && user && (
+        <div
+          className="onboarding-overlay"
+          role="presentation"
+        >
+          <form
+            className="onboarding-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="onboarding-title"
+            onSubmit={completeOnboarding}
+          >
+            <div className="onboarding-mark">
+              <ShieldCheck size={19} />
+            </div>
+            <span className="onboarding-kicker">Complete your profile</span>
+            <h2 id="onboarding-title">Let’s make bidding safer</h2>
+            <p>
+              Add a few verified details so buyers and sellers know who they
+              are dealing with.
+            </p>
+            <label className="field-label">
+              Display name
+              <input
+                value={profileName}
+                onChange={event => {
+                  setProfileName(event.target.value);
+                  setOnboardingError('');
+                }}
+                minLength={2}
+                maxLength={60}
+                required
+                autoComplete="name"
+              />
+            </label>
+            <div className="onboarding-grid">
+              <label className="field-label">
+                Mobile number
+                <input
+                  value={onboardingPhone}
+                  onChange={event => {
+                    setOnboardingPhone(event.target.value);
+                    setOnboardingError('');
+                  }}
+                  placeholder="0917 123 4567"
+                  inputMode="tel"
+                  required
+                  autoComplete="tel"
+                />
+              </label>
+              <label className="field-label">
+                City / province
+                <input
+                  value={onboardingCity}
+                  onChange={event => {
+                    setOnboardingCity(event.target.value);
+                    setOnboardingError('');
+                  }}
+                  minLength={2}
+                  maxLength={80}
+                  required
+                  autoComplete="address-level2"
+                />
+              </label>
+            </div>
+            <div className="onboarding-roles" role="radiogroup" aria-label="Account type">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={onboardingRole === 'buyer'}
+                className={onboardingRole === 'buyer' ? 'selected' : ''}
+                onClick={() => setOnboardingRole('buyer')}
+              >
+                <strong>I want to bid</strong>
+                <span>Buyer account</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={onboardingRole === 'seller'}
+                className={onboardingRole === 'seller' ? 'selected' : ''}
+                onClick={() => setOnboardingRole('seller')}
+              >
+                <strong>I want to sell</strong>
+                <span>Buyer & seller account</span>
+              </button>
+            </div>
+            {onboardingError && (
+              <p className="onboarding-error" role="alert">
+                {onboardingError}
+              </p>
+            )}
+            <button
+              className="button button-primary onboarding-submit"
+              type="submit"
+              disabled={onboardingBusy}
+            >
+              {onboardingBusy ? 'Saving profile…' : 'Complete setup'}
+              {!onboardingBusy && <ArrowRight size={16} />}
+            </button>
+          </form>
+        </div>
+      )}
+
       {lightboxIndex !== null && currentImages.length > 0 && (
         <div
           className="lightbox"
@@ -4917,6 +5218,30 @@ function App() {
           </figure>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingBidAmount !== null && Boolean(selectedAuction)}
+        title="Confirm your bid"
+        message={
+          pendingBidAmount !== null && selectedAuction
+            ? 'You are placing a bid of ' +
+              money(pendingBidAmount) +
+              ' on “' +
+              selectedAuction.title +
+              '”. Confirm only if you are ready to compete for this auction.'
+            : ''
+        }
+        confirmLabel={
+          pendingBidAmount !== null ? 'Confirm ' + money(pendingBidAmount) : 'Confirm bid'
+        }
+        cancelLabel="Cancel"
+        confirmVariant="primary"
+        busy={busyAction}
+        onCancel={() => setPendingBidAmount(null)}
+        onConfirm={() => {
+          if (pendingBidAmount !== null) void placeBid(pendingBidAmount);
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(withdrawTarget)}

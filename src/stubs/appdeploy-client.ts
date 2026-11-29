@@ -472,6 +472,9 @@ const session = {
     email: viewer.email,
     avatarUrl: '',
     accountType: 'buyer',
+    phone: '',
+    city: '',
+    onboardingComplete: false,
     isSuspended: false,
     ratingSum: 22,
     ratingCount: 5,
@@ -640,8 +643,16 @@ const handle = async (
 
   if (pathname === '/api/profile' && method === 'PUT') {
     const body = parseBody(data);
-    session.profile.name = String(body.name || session.profile.name);
-    return { data: session.profile };
+    session.profile.name = String(body.name || session.profile.name).trim();
+    if (body.accountType === 'buyer' || body.accountType === 'seller')
+      session.profile.accountType = body.accountType;
+    if (typeof body.phone === 'string')
+      session.profile.phone = body.phone;
+    if (typeof body.city === 'string')
+      session.profile.city = String(body.city).trim();
+    if (body.onboardingComplete === true)
+      session.profile.onboardingComplete = true;
+    return { data: { profile: session.profile } };
   }
 
   if (pathname === '/api/uploads') {

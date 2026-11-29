@@ -21,6 +21,9 @@ type Profile = {
   email: string;
   avatarUrl?: string;
   accountType: 'buyer' | 'seller';
+  phone?: string;
+  city?: string;
+  onboardingComplete?: boolean;
   isSuspended: boolean;
   ratingSum: number;
   ratingCount: number;
@@ -102,6 +105,10 @@ const notificationsTable = (userId: string) =>
   'notifications_' + userKey(userId);
 const auctionBidsTable = (auctionId: string) =>
   'auction_bids_' + userKey(auctionId);
+const BID_COOLDOWN_MS = 2500;
+const MAX_BID_PHP = 1_000_000_000;
+const ANTI_SNIPE_WINDOW_MS = 60_000;
+const ANTI_SNIPE_EXTENSION_MS = 60_000;
 
 function isWholePeso(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
@@ -127,6 +134,9 @@ async function ensureProfile(user: {
     email: user.email || '',
     avatarUrl: user.picture || '',
     accountType: 'buyer',
+    phone: '',
+    city: '',
+    onboardingComplete: false,
     isSuspended: false,
     ratingSum: 0,
     ratingCount: 0,
@@ -350,7 +360,13 @@ const routes = {
     requireAuth(),
     activeUser,
     async ctx => {
-      const body = (ctx.body || {}) as { name?: string; accountType?: string };
+      const body = (ctx.body || {}) as {
+        name?: string;
+        accountType?: string;
+        phone?: string;
+        city?: string;
+        onboardingComplete?: boolean;
+      };
       const updates: Record<string, unknown> = {};
       if (typeof body.name === 'string') {
         const name = body.name.trim();
@@ -360,6 +376,39 @@ const routes = {
       }
       if (body.accountType === 'buyer' || body.accountType === 'seller') {
         updates.accountType = body.accountType;
+      }
+      if (typeof body.phone === 'string') {
+        const phone = body.phone.trim().replace(/[\s().()-]/g, '');
+        if (!/^(09\d{9}|\+639\d{9})$/.test(phone))
+          return json({ error: 'enter_a_valid_ph_mobile_number' }, 400);
+        updates.phone = phone;
+      }
+      if (typeof body.city === 'string') {
+        const city = body.city.trim();
+        if (city.length < 2 || city.length > 80)
+          return json({ error: 'city_must_be_2_to_80_characters' }, 400);
+        updates.city = city;
+      }
+      if (body.onboardingComplete === true) {
+        const [current] = await db.get<Profile>('users', [ctx.user!.userId]);
+        const completedName =
+          typeof body.name === 'string' ? body.name.trim() : current?.name || '';
+        const completedPhone =
+          typeof body.phone === 'string' ? body.phone.trim() : current?.phone || '';
+        const completedCity =
+          typeof body.city === 'string' ? body.city.trim() : current?.city || '';
+        const completedAccountType =
+          body.accountType === 'buyer' || body.accountType === 'seller'
+            ? body.accountType
+            : current?.accountType;
+        if (
+          completedName.length < 2 ||
+          completedPhone.length === 0 ||
+          completedCity.length < 2 ||
+          !completedAccountType
+        )
+          return json({ error: 'complete_all_profile_information' }, 400);
+        updates.onboardingComplete = true;
       }
       if (!Object.keys(updates).length)
         return json({ error: 'no_valid_profile_changes' }, 400);
@@ -761,6 +810,8 @@ const routes = {
       }
       if (!isWholePeso(body.amount))
         return json({ error: 'bid_must_be_a_whole_peso_amount' }, 400);
+      if (body.amount > MAX_BID_PHP)
+        return json({ error: 'bid_amount_too_large', maximumBid: MAX_BID_PHP }, 400);
       const minimumBid =
         auction.bidCount === 0
           ? auction.startingBid
@@ -768,9 +819,36 @@ const routes = {
       if (body.amount < minimumBid) {
         return json({ error: 'bid_too_low', minimumBid }, 400);
       }
+      if (auction.highestBidderId === ctx.user!.userId)
+        return json({ error: 'already_leading_this_auction' }, 409);
+
+      const recentBids = await db.list<Bid>(auctionBidsTable(auction.id), {
+        limit: 100,
+      });
+      const latestOwnBid = recentBids.items
+        .filter(bid => bid.bidderId === ctx.user!.userId)
+        .sort((a, b) => b.createdAt - a.createdAt)[0];
+      if (
+        latestOwnBid &&
+        now() - latestOwnBid.createdAt < BID_COOLDOWN_MS
+      ) {
+        return json(
+          {
+            error: 'bid_cooldown',
+            retryAfterSeconds: Math.ceil(
+              (BID_COOLDOWN_MS - (now() - latestOwnBid.createdAt)) / 1000
+            ),
+          },
+          429
+        );
+      }
 
       const profile = await ensureProfile(ctx.user!);
       const createdAt = now();
+      const endAt =
+        auction.endAt - createdAt <= ANTI_SNIPE_WINDOW_MS
+          ? createdAt + ANTI_SNIPE_EXTENSION_MS
+          : auction.endAt;
       const bid: Bid = {
         id: requestId,
         auctionId: auction.id,
@@ -799,6 +877,7 @@ const routes = {
                 highestBidderId: ctx.user!.userId,
                 highestBidderName: profile.name,
                 bidCount: increment(1),
+                endAt,
                 updatedAt: createdAt,
               },
             },
@@ -881,6 +960,7 @@ const routes = {
         highestBidderId: ctx.user!.userId,
         highestBidderName: profile.name,
         bidCount: auction.bidCount + 1,
+        endAt,
         updatedAt: createdAt,
       });
       if (outbidUserId) {
@@ -896,6 +976,7 @@ const routes = {
         bid,
         currentBid: body.amount,
         minimumNextBid: body.amount + auction.minIncrement,
+        endAt,
       });
     },
   ],

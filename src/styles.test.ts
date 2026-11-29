@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
+// (hover + google tests appended below)
 import { readFileSync } from 'node:fs';
+// node:fs
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
@@ -62,5 +64,19 @@ describe('header refine', () => {
   });
   it('scroll state toggles is-scrolled class', () => {
     expect(app).toMatch(/is-scrolled/);
+  });
+});
+
+describe('profile hover + google sign-in', () => {
+  it('account dropdown has no hover-breaking gap (bridge)', () => {
+    expect(css).toMatch(/\.account-dropdown::before/);
+  });
+  it('account menu opens on hover and focus-within', () => {
+    expect(css).toMatch(/\.account-menu:hover \.account-dropdown/);
+    expect(css).toMatch(/\.account-menu:focus-within \.account-dropdown/);
+  });
+  it('explicit Google sign-in is present', () => {
+    expect(app).toMatch(/Continue with Google/i);
+    expect(app).toMatch(/signInWithGoogle/);
   });
 });
