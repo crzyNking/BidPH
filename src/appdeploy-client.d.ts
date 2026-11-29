@@ -22,7 +22,7 @@ declare module '@appdeploy/client' {
 
   export const auth: {
     getUser(): Promise<AppDeployUser | null>;
-    signInWithRedirect(): Promise<void>;
+    signInWithRedirect(options?: Record<string, any>): Promise<void>;
     signOut(): Promise<void>;
     onAuthStateChanged(
       callback: (user: AppDeployUser | null) => void
@@ -44,6 +44,8 @@ declare module '@appdeploy/client' {
       disconnect(): void;
     };
   };
+
+  export const isDemoMode: boolean | undefined;
 
   const appdeploy: {
     api: typeof api;

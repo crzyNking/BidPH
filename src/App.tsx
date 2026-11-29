@@ -30,18 +30,25 @@ import {
   ImagePlus,
   Loader2,
   LogOut,
+  Mail,
+  MapPin,
   Menu,
+  MessageSquare,
   Package,
   Pencil,
+  Phone,
   Plus,
   Search,
   SearchX,
+  Send,
   Share2,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Store,
   Tag,
+  Timer,
   Trash2,
   Trophy,
   UploadCloud,
@@ -50,7 +57,9 @@ import {
   Zap,
   ZoomIn,
 } from 'lucide-react';
-import { api, auth, notifications, ws } from '@appdeploy/client';
+import { api, auth, isDemoMode, notifications, ws } from '@appdeploy/client';
+import Hero3D from './components/Hero3D';
+import { isSupabaseConfigured } from './lib/supabase';
 
 type UserInfo = {
   userId: string;
@@ -580,8 +589,9 @@ function App() {
   const [adminTab, setAdminTab] = useState('overview');
   const [categoryName, setCategoryName] = useState('');
   const [bidAmount, setBidAmount] = useState('');
-  const [customBidOpen, setCustomBidOpen] = useState(false);
   const [pendingBidAmount, setPendingBidAmount] = useState<number | null>(null);
+  const [instantBidEnabled, setInstantBidEnabled] = useState(false);
+  const [simulatingBid, setSimulatingBid] = useState(false);
   const bidCooldownRef = useRef(0);
   const [profileName, setProfileName] = useState('');
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -591,6 +601,17 @@ function App() {
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [onboardingError, setOnboardingError] = useState('');
   const [signInBusy, setSignInBusy] = useState(false);
+  const [signInModalOpen, setSignInModalOpen] = useState(false);
+  const [signInMode, setSignInMode] = useState<'signin' | 'signup'>('signin');
+  const [signInEmail, setSignInEmail] = useState('');
+  const [signInName, setSignInName] = useState('');
+  const [signInRole, setSignInRole] = useState<'buyer' | 'seller'>('buyer');
+  const [signInError, setSignInError] = useState('');
+  const [signInNotice, setSignInNotice] = useState('');
+  const [smsPhone, setSmsPhone] = useState('');
+  const [smsCode, setSmsCode] = useState('');
+  const [smsStep, setSmsStep] = useState<'idle' | 'sent' | 'verified'>('idle');
+  const [smsBusy, setSmsBusy] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [form, setForm] = useState({
@@ -611,6 +632,25 @@ function App() {
   const [disputeDetails, setDisputeDetails] = useState('');
   const [feedbackRating, setFeedbackRating] = useState(5);
   const [feedbackComment, setFeedbackComment] = useState('');
+  const [handoverContact, setHandoverContact] = useState<{
+    role: 'winner' | 'seller';
+    name: string;
+    email: string;
+    phone: string;
+    city: string;
+  } | null>(null);
+  const [handoverMessages, setHandoverMessages] = useState<
+    Array<{
+      id: string;
+      senderId: string;
+      senderName: string;
+      text: string;
+      createdAt: number;
+    }>
+  >([]);
+  const [handoverDraft, setHandoverDraft] = useState('');
+  const [handoverBusy, setHandoverBusy] = useState(false);
+  const [exploreQuickFilter, setExploreQuickFilter] = useState<'all' | 'ending-24h' | 'my-bids'>('all');
   const [dashboardTab, setDashboardTab] = useState('listings');
   const [accountTab, setAccountTab] = useState('profile');
   const [busyAction, setBusyAction] = useState(false);
@@ -717,13 +757,30 @@ function App() {
           api.get('/api/auctions/' + id),
           api.get('/api/auctions/' + id + '/bids'),
         ]);
-        setSelectedAuction(detail.data.auction as Auction);
+        const loadedAuction = detail.data.auction as Auction;
+        setSelectedAuction(loadedAuction);
         setSellerInfo(detail.data.seller);
         setBidHistory(bids.data as Bid[]);
         setBidAmount('');
         setActiveImageIndex(0);
         setLightboxIndex(null);
         setLiveBidNotice(null);
+        if (loadedAuction.status === 'ended') {
+          try {
+            const [contactRes, msgRes] = await Promise.all([
+              api.get('/api/auctions/' + id + '/contact'),
+              api.get('/api/auctions/' + id + '/messages'),
+            ]);
+            setHandoverContact(contactRes.data);
+            setHandoverMessages(Array.isArray(msgRes.data) ? msgRes.data : []);
+          } catch {
+            setHandoverContact(null);
+            setHandoverMessages([]);
+          }
+        } else {
+          setHandoverContact(null);
+          setHandoverMessages([]);
+        }
       } catch (error) {
         setSelectedAuction(null);
         toastMessage(getError(error));
@@ -1207,14 +1264,53 @@ function App() {
     if (path === '/explore') void loadAuctions(search);
   }, [path, search, categoryFilter, sort, loadAuctions]);
 
-  const signIn = async () => {
+  useEffect(() => {
+    if (!signInModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !signInBusy) setSignInModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [signInModalOpen, signInBusy]);
+
+  const signIn = () => {
+    setSignInError('');
+    setSignInMode('signin');
+    setSignInModalOpen(true);
+  };
+
+  const completeModalSignIn = async (options?: {
+    email?: string;
+    name?: string;
+    provider?: 'google' | 'email';
+    accountType?: 'buyer' | 'seller';
+    userId?: string;
+    isAdmin?: boolean;
+  }) => {
     setSignInBusy(true);
+    setSignInError('');
+    setSignInNotice('');
     try {
-      await auth.signInWithRedirect();
+      await auth.signInWithRedirect(options);
+      if (!isDemoMode && options?.provider === 'email' && options.email) {
+        setSignInNotice(
+          `Magic sign-in link sent to ${options.email}. Check your inbox to complete sign-in.`
+        );
+        toastMessage('Check your email for the BidPH sign-in link.');
+        return;
+      }
       const restored = await auth.getUser();
-      if (restored) await hydrateSignedInUser(restored);
+      if (restored) {
+        await hydrateSignedInUser(restored);
+        setSignInModalOpen(false);
+        toastMessage(
+          'Signed in as ' + (restored.name || restored.email || 'BidPH member') + '.'
+        );
+      }
     } catch (error) {
-      toastMessage(getError(error));
+      const msg = getError(error);
+      setSignInError(msg);
+      toastMessage(msg);
     } finally {
       setSignInBusy(false);
     }
@@ -1222,16 +1318,7 @@ function App() {
 
   // Explicit Google provider sign-in (Google is configured in appdeploy.auth-login.json).
   const signInWithGoogle = async () => {
-    setSignInBusy(true);
-    try {
-      await auth.signInWithRedirect();
-      const restored = await auth.getUser();
-      if (restored) await hydrateSignedInUser(restored);
-    } catch (error) {
-      toastMessage(getError(error));
-    } finally {
-      setSignInBusy(false);
-    }
+    await completeModalSignIn({ provider: 'google' });
   };
 
   const signOut = async () => {
@@ -1313,17 +1400,25 @@ function App() {
     setBusyAction(true);
     bidCooldownRef.current = Date.now() + 2500;
     try {
-      await api.post('/api/auctions/' + selectedAuction.id + '/bid', {
-        amount,
-        requestId: window.crypto.randomUUID(),
-      });
-      toastMessage('Your bid was accepted and saved.');
+      const response = await api.post(
+        '/api/auctions/' + selectedAuction.id + '/bid',
+        {
+          amount,
+          requestId: window.crypto.randomUUID(),
+        }
+      );
+      toastMessage(
+        response.data?.extended
+          ? 'Bid accepted! Anti-snipe extended closing time by 60s.'
+          : 'Your bid of ' + money(amount) + ' is now leading.'
+      );
       await Promise.all([
         loadDetail(selectedAuction.id),
         loadAuctions(search),
         loadNotifications(),
+        loadBuyerSellerData(),
       ]);
-      setCustomBidOpen(false);
+      setBidAmount('');
       setPendingBidAmount(null);
     } catch (error) {
       const detail = error as { response?: { data?: { minimumBid?: number } } };
@@ -1344,6 +1439,7 @@ function App() {
 
   const requestBid = (amount: number) => {
     if (!user || !selectedAuction) {
+      setSignInModalOpen(true);
       toastMessage('Sign in before placing a bid.');
       return;
     }
@@ -1363,7 +1459,77 @@ function App() {
       toastMessage('Your bid must meet the current minimum.');
       return;
     }
+    if (instantBidEnabled) {
+      void placeBid(amount);
+      return;
+    }
     setPendingBidAmount(amount);
+  };
+
+  const simulateRivalBid = async (auctionId: string) => {
+    setSimulatingBid(true);
+    try {
+      const response = await api.post(
+        '/api/auctions/' + auctionId + '/simulate-bid',
+        {}
+      );
+      const newBid = response.data?.bid;
+      if (newBid) {
+        toastMessage(
+          `${newBid.bidderName} just bid ${money(newBid.amount)}!`
+        );
+      }
+      await Promise.all([
+        loadDetail(auctionId),
+        loadAuctions(search),
+        loadNotifications(),
+        loadBuyerSellerData(),
+      ]);
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setSimulatingBid(false);
+    }
+  };
+
+  const sendHandoverMessage = async (
+    auctionId: string,
+    overrideText?: string
+  ) => {
+    const text = (overrideText ?? handoverDraft).trim();
+    if (!text) return;
+    setHandoverBusy(true);
+    try {
+      const response = await api.post(
+        '/api/auctions/' + auctionId + '/messages',
+        { text }
+      );
+      setHandoverMessages(current => [...current, response.data]);
+      if (!overrideText) setHandoverDraft('');
+      toastMessage('Message sent.');
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setHandoverBusy(false);
+    }
+  };
+
+  const closeAuctionNow = async (auctionId: string) => {
+    setBusyAction(true);
+    try {
+      await api.post('/api/auctions/' + auctionId + '/close-now', {});
+      toastMessage('Auction closed! You can now contact the winning bidder.');
+      await Promise.all([
+        loadDetail(auctionId),
+        loadAuctions(search),
+        loadBuyerSellerData(),
+        loadNotifications(),
+      ]);
+    } catch (error) {
+      toastMessage(getError(error));
+    } finally {
+      setBusyAction(false);
+    }
   };
 
   const uploadListingImages = async (files: File[]) => {
@@ -1811,6 +1977,15 @@ function App() {
           PHILIPPINES <span>·</span> PHP
         </span>
       </div>
+      {!isDemoMode && !isSupabaseConfigured && (
+        <div className="setup-warning-bar" role="status">
+          <strong>Real mode active — Supabase keys needed:</strong> Copy{' '}
+          <code>.env.example</code> to <code>.env.local</code>, add{' '}
+          <code>VITE_SUPABASE_URL</code> &amp;{' '}
+          <code>VITE_SUPABASE_ANON_KEY</code>, and run{' '}
+          <code>supabase/schema.sql</code>.
+        </div>
+      )}
 
       <header className={'site-header' + (headerScrolled ? ' is-scrolled' : '')}>
         <div className="header-inner">
@@ -1849,6 +2024,9 @@ function App() {
             </a>
             <a className={path === '/sell' ? 'nav-active' : ''} href="#/sell" aria-current={path === '/sell' ? 'page' : undefined}>
               Start selling
+            </a>
+            <a className={path === '/how-it-works' ? 'nav-active' : ''} href="#/how-it-works" aria-current={path === '/how-it-works' ? 'page' : undefined}>
+              How it works
             </a>
           </nav>
 
@@ -1970,6 +2148,12 @@ function App() {
                       image={session?.profile.avatarUrl || user.picture}
                       size="small"
                     />
+                    <span className="account-trigger-label">
+                      <strong>
+                        {(session?.profile.name || user.name || 'Account').split(' ')[0]}
+                      </strong>
+                      <small>{session?.profile.accountType || 'buyer'}</small>
+                    </span>
                     <ChevronDown size={14} />
                   </button>
                   <div className="account-dropdown">
@@ -1978,7 +2162,7 @@ function App() {
                       <small>{user.email}</small>
                     </div>
                     <a href="#/account">
-                      <User size={15} /> My account
+                      <User size={15} /> My account &amp; bids
                     </a>
                     <a href="#/seller">
                       <Store size={15} /> Seller studio
@@ -1988,6 +2172,15 @@ function App() {
                         <ShieldCheck size={15} /> Admin control room
                       </a>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSignInError('');
+                        setSignInModalOpen(true);
+                      }}
+                    >
+                      <User size={15} /> Switch account
+                    </button>
                     <button onClick={() => void signOut()}>
                       <LogOut size={15} /> Sign out
                     </button>
@@ -1995,30 +2188,14 @@ function App() {
                 </div>
               </>
             ) : (
-              <>
               <button
-                className="button button-google button-signin"
-                onClick={() => void signInWithGoogle()}
-                disabled={signInBusy}
-                aria-label="Continue with Google"
-              >
-                <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true" focusable="false">
-                  <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z"/>
-                  <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18Z"/>
-                  <path fill="#FBBC05" d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33Z"/>
-                  <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.34l2.58-2.58C13.46.9 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58Z"/>
-                </svg>
-                {signInBusy ? 'Opening Google…' : 'Continue with Google'}
-              </button>
-              <button
-                className="button button-dark button-signin"
+                className="button button-primary button-signin"
                 onClick={() => void signIn()}
                 disabled={signInBusy}
               >
                 Sign in
                 <ArrowUpRight size={15} />
               </button>
-              </>
             )}
             <button
               className="mobile-menu-button"
@@ -2069,7 +2246,23 @@ function App() {
                 </div>
                 <div className="hero-footnote">
                   <ShieldCheck size={16} /> Secure sign-in <span /> Transparent
-                  bid history <span /> No platform wallet
+                  bid history <span /> 60s anti-snipe
+                </div>
+                <div className="hero-metrics-strip">
+                  <div>
+                    <strong>{auctions.length}</strong>
+                    <small>Live lots</small>
+                  </div>
+                  <div>
+                    <strong>
+                      {auctions.reduce((sum, item) => sum + item.bidCount, 0)}
+                    </strong>
+                    <small>Active bids</small>
+                  </div>
+                  <div>
+                    <strong>₱0</strong>
+                    <small>Platform wallet fees</small>
+                  </div>
                 </div>
                 {endingSoon[0] && (
                   <button
@@ -2088,6 +2281,7 @@ function App() {
                 )}
               </div>
               <div className="hero-art">
+                <Hero3D />
                 <div className="hero-status-badge hero-status-badge-top">
                   <ShieldCheck size={13} /> Verified sellers
                 </div>
@@ -2413,14 +2607,47 @@ function App() {
             <div className="category-filter">
               <button
                 className={
-                  categoryFilter === 'all'
+                  categoryFilter === 'all' && exploreQuickFilter === 'all'
                     ? 'filter-chip active'
                     : 'filter-chip'
                 }
-                onClick={() => setCategoryFilter('all')}
+                onClick={() => {
+                  setCategoryFilter('all');
+                  setExploreQuickFilter('all');
+                }}
               >
                 All categories
               </button>
+              <button
+                className={
+                  exploreQuickFilter === 'ending-24h'
+                    ? 'filter-chip active'
+                    : 'filter-chip'
+                }
+                onClick={() =>
+                  setExploreQuickFilter(current =>
+                    current === 'ending-24h' ? 'all' : 'ending-24h'
+                  )
+                }
+              >
+                <Timer size={13} /> Ending &lt; 24h
+              </button>
+              {user && (
+                <button
+                  className={
+                    exploreQuickFilter === 'my-bids'
+                      ? 'filter-chip active'
+                      : 'filter-chip'
+                  }
+                  onClick={() =>
+                    setExploreQuickFilter(current =>
+                      current === 'my-bids' ? 'all' : 'my-bids'
+                    )
+                  }
+                >
+                  <Gavel size={13} /> My bids
+                </button>
+              )}
               {categories.map(category => (
                 <button
                   key={category.id}
@@ -2435,47 +2662,94 @@ function App() {
                 </button>
               ))}
             </div>
-            <div className="result-line">
-              <span>
-                {auctions.length}{' '}
-                {auctions.length === 1 ? 'auction' : 'auctions'} in this view
-              </span>
-              <span>
-                <span className="live-dot" /> Live listings only
-              </span>
-            </div>
-            {loading ? (
-              <div className="auction-grid explore-grid" aria-busy="true" aria-label="Loading auctions">
-                {Array.from({ length: 8 }, (_, index) => (
-                  <AuctionCardSkeleton key={index} />
-                ))}
-              </div>
-            ) : auctions.length ? (
-              <div className="auction-grid explore-grid">
-                {auctions.map(item => (
-                  <AuctionCard
-                    key={item.id}
-                    auction={item}
-                    watched={watchIds.includes(item.id)}
-                    onWatch={toggleWatch}
-                    onOpen={id => go('/auction/' + id)}
-                  />
-                ))}
-              </div>
-            ) : (
-              <EmptyState
-                icon={<Search size={24} />}
-                title="No matching auctions."
-                text="Try another search or category. New listings appear after the moderation team approves them."
-                action="Clear filters"
-                onAction={() => {
-                  setSearch('');
-                  setCategoryFilter('all');
-                  setSort('ending');
-                  setPriceBand('all');
-                }}
-              />
-            )}
+            {(() => {
+              const myBidIds = new Set(myBids.map(b => b.auctionId));
+              const filteredExplore = auctions.filter(item => {
+                if (exploreQuickFilter === 'ending-24h') {
+                  return (
+                    Boolean(item.endAt) &&
+                    (item.endAt as number) - Date.now() <= 86_400_000
+                  );
+                }
+                if (exploreQuickFilter === 'my-bids') {
+                  return myBidIds.has(item.id);
+                }
+                return true;
+              });
+              const hasActiveFilters =
+                Boolean(search.trim()) ||
+                categoryFilter !== 'all' ||
+                priceBand !== 'all' ||
+                exploreQuickFilter !== 'all';
+              return (
+                <>
+                  <div className="result-line">
+                    <span>
+                      {filteredExplore.length}{' '}
+                      {filteredExplore.length === 1 ? 'auction' : 'auctions'} in
+                      this view
+                    </span>
+                    <span className="result-line-right">
+                      {hasActiveFilters && (
+                        <button
+                          type="button"
+                          className="clear-filters-link"
+                          onClick={() => {
+                            setSearch('');
+                            setCategoryFilter('all');
+                            setPriceBand('all');
+                            setExploreQuickFilter('all');
+                            setSort('ending');
+                          }}
+                        >
+                          Clear filters
+                        </button>
+                      )}
+                      <span>
+                        <span className="live-dot" /> Live listings only
+                      </span>
+                    </span>
+                  </div>
+                  {loading ? (
+                    <div
+                      className="auction-grid explore-grid"
+                      aria-busy="true"
+                      aria-label="Loading auctions"
+                    >
+                      {Array.from({ length: 8 }, (_, index) => (
+                        <AuctionCardSkeleton key={index} />
+                      ))}
+                    </div>
+                  ) : filteredExplore.length ? (
+                    <div className="auction-grid explore-grid">
+                      {filteredExplore.map(item => (
+                        <AuctionCard
+                          key={item.id}
+                          auction={item}
+                          watched={watchIds.includes(item.id)}
+                          onWatch={toggleWatch}
+                          onOpen={id => go('/auction/' + id)}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={<Search size={24} />}
+                      title="No matching auctions."
+                      text="Try another search or category. New listings appear after the moderation team approves them."
+                      action="Clear filters"
+                      onAction={() => {
+                        setSearch('');
+                        setCategoryFilter('all');
+                        setPriceBand('all');
+                        setExploreQuickFilter('all');
+                        setSort('ending');
+                      }}
+                    />
+                  )}
+                </>
+              );
+            })()}
           </section>
         )}
 
@@ -2656,9 +2930,14 @@ function App() {
                     {currentAuction.status === 'active' && (
                       <div className="bid-box">
                         <div className="bid-box-heading">
-                          <strong>Make your move</strong>
-                          <span>
-                            Next minimum:{' '}
+                          <div>
+                            <strong>Make your move</strong>
+                            <small className="bid-antisnipe-note">
+                              <Timer size={12} /> 60s anti-snipe protection
+                            </small>
+                          </div>
+                          <span className="bid-min-pill">
+                            Min:{' '}
                             {money(
                               currentAuction.bidCount
                                 ? currentAuction.currentBid +
@@ -2667,102 +2946,198 @@ function App() {
                             )}
                           </span>
                         </div>
-                        <div className="quick-bids">
-                          {[50, 100, 500, 1000].map(step => {
-                            const minimum = currentAuction.bidCount
-                              ? currentAuction.currentBid +
-                                currentAuction.minIncrement
-                              : currentAuction.startingBid;
-                            const amount = Math.max(
-                              minimum,
-                              currentAuction.currentBid + step
-                            );
-                            return (
+                        {!user ? (
+                          <div className="bid-signin-gate">
+                            <p>
+                              Sign in to place verified bids, track live outbids,
+                              and save this lot to your watchlist.
+                            </p>
+                            <div className="bid-signin-actions">
                               <button
-                                key={step}
-                                onClick={() => requestBid(amount)}
-                                disabled={
-                                  !user ||
-                                  currentAuction.sellerId === user.userId ||
-                                  currentAuction.highestBidderId === user.userId ||
-                                  busyAction
-                                }
+                                className="button button-google"
+                                onClick={() => void signInWithGoogle()}
+                                disabled={signInBusy}
                               >
-                                <Plus size={13} /> ₱
-                                {step.toLocaleString('en-PH')}
+                                <svg
+                                  width="16"
+                                  height="16"
+                                  viewBox="0 0 18 18"
+                                  aria-hidden="true"
+                                  focusable="false"
+                                >
+                                  <path
+                                    fill="#4285F4"
+                                    d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z"
+                                  />
+                                  <path
+                                    fill="#34A853"
+                                    d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18Z"
+                                  />
+                                  <path
+                                    fill="#FBBC05"
+                                    d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33Z"
+                                  />
+                                  <path
+                                    fill="#EA4335"
+                                    d="M9 3.58c1.32 0 2.5.45 3.44 1.34l2.58-2.58C13.46.9 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58Z"
+                                  />
+                                </svg>
+                                {signInBusy ? 'Signing in…' : 'Continue with Google'}
                               </button>
-                            );
-                          })}
-                        </div>
-                        <button
-                          className="custom-bid-toggle"
-                          onClick={() => setCustomBidOpen(value => !value)}
-                        >
-                          {customBidOpen
-                            ? 'Hide custom bid'
-                            : 'Enter a custom amount'}{' '}
-                          <ChevronDown size={15} />
-                        </button>
-                        {customBidOpen && (
-                          <div className="custom-bid-row">
-                            <div className="peso-input">
-                              <span>₱</span>
-                              <input
-                                type="number"
-                                min={
-                                  currentAuction.bidCount
-                                    ? currentAuction.currentBid +
-                                      currentAuction.minIncrement
-                                    : currentAuction.startingBid
-                                }
-                                step="1"
-                                max="1000000000"
-                                value={bidAmount}
-                                onChange={event =>
-                                  setBidAmount(event.target.value)
-                                }
-                                placeholder="Your bid"
-                              />
+                              <button
+                                className="button button-primary"
+                                onClick={() => void signIn()}
+                                disabled={signInBusy}
+                              >
+                                Sign in to bid <ArrowUpRight size={15} />
+                              </button>
                             </div>
-                            <button
-                              className="button button-primary"
-                              disabled={
-                                !user ||
-                                busyAction ||
+                          </div>
+                        ) : (
+                          <>
+                            {(() => {
+                              const minimum = currentAuction.bidCount
+                                ? currentAuction.currentBid +
+                                  currentAuction.minIncrement
+                                : currentAuction.startingBid;
+                              const candidates = [
+                                { label: 'Min bid', amount: minimum },
+                                {
+                                  label: '+₱250',
+                                  amount: Math.max(
+                                    minimum,
+                                    currentAuction.currentBid + 250
+                                  ),
+                                },
+                                {
+                                  label: '+₱500',
+                                  amount: Math.max(
+                                    minimum,
+                                    currentAuction.currentBid + 500
+                                  ),
+                                },
+                                {
+                                  label: '+₱1,000',
+                                  amount: Math.max(
+                                    minimum,
+                                    currentAuction.currentBid + 1000
+                                  ),
+                                },
+                              ];
+                              const uniqueChips = candidates.filter(
+                                (item, idx, arr) =>
+                                  arr.findIndex(x => x.amount === item.amount) ===
+                                  idx
+                              );
+                              const disabledBid =
                                 currentAuction.sellerId === user.userId ||
                                 currentAuction.highestBidderId === user.userId ||
-                                !bidAmount ||
-                                Number(bidAmount) > 1000000000 ||
-                                Number(bidAmount) <
-                                  (currentAuction.bidCount
-                                    ? currentAuction.currentBid +
-                                      currentAuction.minIncrement
-                                    : currentAuction.startingBid)
-                              }
-                              onClick={() => requestBid(Number(bidAmount))}
-                            >
-                              {busyAction ? 'Submitting…' : 'Place bid'}
-                            </button>
-                          </div>
+                                busyAction;
+                              return (
+                                <>
+                                  <div className="quick-bids">
+                                    {uniqueChips.map(chip => (
+                                      <button
+                                        key={chip.amount}
+                                        className="quick-bid-chip"
+                                        onClick={() => requestBid(chip.amount)}
+                                        disabled={disabledBid}
+                                      >
+                                        <span className="quick-bid-step">
+                                          {chip.label}
+                                        </span>
+                                        <strong>{money(chip.amount)}</strong>
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <div className="custom-bid-row">
+                                    <div className="peso-input">
+                                      <span>₱</span>
+                                      <input
+                                        type="number"
+                                        min={minimum}
+                                        step="1"
+                                        max="1000000000"
+                                        value={bidAmount}
+                                        onChange={event =>
+                                          setBidAmount(event.target.value)
+                                        }
+                                        placeholder={String(minimum)}
+                                        aria-label="Custom bid amount in pesos"
+                                      />
+                                    </div>
+                                    <button
+                                      className="button button-primary"
+                                      disabled={
+                                        disabledBid ||
+                                        !bidAmount ||
+                                        !Number.isSafeInteger(Number(bidAmount)) ||
+                                        Number(bidAmount) > 1000000000 ||
+                                        Number(bidAmount) < minimum
+                                      }
+                                      onClick={() => requestBid(Number(bidAmount))}
+                                    >
+                                      {busyAction
+                                        ? 'Submitting…'
+                                        : instantBidEnabled
+                                        ? 'Instant bid'
+                                        : 'Place bid'}
+                                    </button>
+                                  </div>
+                                  {bidAmount &&
+                                    Number(bidAmount) < minimum && (
+                                      <p className="bid-validation-error">
+                                        Enter at least {money(minimum)} in whole
+                                        pesos.
+                                      </p>
+                                    )}
+                                  <div className="bid-box-controls">
+                                    <label className="instant-bid-toggle">
+                                      <input
+                                        type="checkbox"
+                                        checked={instantBidEnabled}
+                                        onChange={event =>
+                                          setInstantBidEnabled(
+                                            event.target.checked
+                                          )
+                                        }
+                                      />
+                                      <span>1-click fast bid (skip confirm)</span>
+                                    </label>
+                                    {isDemoMode && currentAuction.sellerId !== user.userId && (
+                                      <button
+                                        type="button"
+                                        className="simulate-rival-btn"
+                                        onClick={() =>
+                                          void simulateRivalBid(currentAuction.id)
+                                        }
+                                        disabled={simulatingBid}
+                                        title="Simulate another bidder placing a live offer"
+                                      >
+                                        <Sparkles size={13} />
+                                        {simulatingBid
+                                          ? 'Bidding…'
+                                          : 'Simulate rival bid'}
+                                      </button>
+                                    )}
+                                  </div>
+                                </>
+                              );
+                            })()}
+                            {currentAuction.sellerId === user.userId && (
+                              <p className="bid-hint">
+                                You cannot place bids on your own listing.
+                              </p>
+                            )}
+                            {currentAuction.highestBidderId === user.userId && (
+                              <p className="bid-hint bid-hint-leading">
+                                You are currently leading! You can test being
+                                outbid with “Simulate rival bid” or wait for
+                                another bidder.
+                              </p>
+                            )}
+                          </>
                         )}
-                        {!user && (
-                          <p className="bid-hint">
-                            Sign in to place a bid. Your offer is checked and
-                            recorded by the server.
-                          </p>
-                        )}
-                        {user && currentAuction.sellerId === user.userId && (
-                          <p className="bid-hint">
-                            You cannot place bids on your own listing.
-                          </p>
-                        )}
-                        {user &&
-                          currentAuction.highestBidderId === user.userId && (
-                            <p className="bid-hint bid-hint-leading">
-                              You are currently leading. Wait for an outbid
-                              update before placing another bid.
-                            </p>
-                          )}
                       </div>
                     )}
                     <div className="detail-action-row">
@@ -2803,6 +3178,18 @@ function App() {
                           <Pencil size={15} /> Edit listing
                         </button>
                       )}
+                      {isDemoMode &&
+                        user &&
+                        currentAuction.sellerId === user.userId &&
+                        currentAuction.status === 'active' && (
+                          <button
+                            className="button button-outline"
+                            onClick={() => void closeAuctionNow(currentAuction.id)}
+                            disabled={busyAction}
+                          >
+                            <CheckCircle2 size={15} /> Close auction now
+                          </button>
+                        )}
                       {user && currentAuction.sellerId !== user.userId && (
                         <button
                           className="button button-quiet"
@@ -2854,22 +3241,44 @@ function App() {
                     </div>
                     {bidHistory.length ? (
                       <div className="bid-history-list">
-                        {bidHistory.map((bid, index) => (
-                          <div className="bid-history-row" key={bid.id}>
-                            <span className="bid-rank">
-                              {index === 0 ? (
-                                <Zap size={15} />
-                              ) : (
-                                String(index + 1).padStart(2, '0')
-                              )}
-                            </span>
-                            <span>
-                              <strong>{bid.bidderName}</strong>
-                              <small>{timeSince(bid.createdAt)}</small>
-                            </span>
-                            <strong>{money(bid.amount)}</strong>
-                          </div>
-                        ))}
+                        {bidHistory.map((bid, index) => {
+                          const isMine = user && bid.bidderId === user.userId;
+                          return (
+                            <div
+                              className={
+                                'bid-history-row' +
+                                (index === 0 ? ' is-leading' : '') +
+                                (isMine ? ' is-mine' : '')
+                              }
+                              key={bid.id}
+                            >
+                              <span className="bid-rank">
+                                {index === 0 ? (
+                                  <Zap size={15} />
+                                ) : (
+                                  String(index + 1).padStart(2, '0')
+                                )}
+                              </span>
+                              <span>
+                                <strong>
+                                  {bid.bidderName}
+                                  {isMine && (
+                                    <span className="bid-tag bid-tag-you">
+                                      You
+                                    </span>
+                                  )}
+                                  {index === 0 && (
+                                    <span className="bid-tag bid-tag-lead">
+                                      Leading
+                                    </span>
+                                  )}
+                                </strong>
+                                <small>{timeSince(bid.createdAt)}</small>
+                              </span>
+                              <strong>{money(bid.amount)}</strong>
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : (
                       <p className="muted">
@@ -2878,6 +3287,180 @@ function App() {
                     )}
                   </section>
                 </div>
+
+                {user &&
+                  currentAuction.status === 'ended' &&
+                  (currentAuction.sellerId === user.userId ||
+                    currentAuction.winnerId === user.userId) && (
+                    <section
+                      id="handover-chat"
+                      className="detail-panel followup-panel handover-panel"
+                    >
+                      <div className="panel-title">
+                        <div>
+                          <span className="section-kicker">
+                            <span /> HANDOVER &amp; CONTACT
+                          </span>
+                          <h2>
+                            {currentAuction.sellerId === user.userId
+                              ? 'Contact winning bidder'
+                              : 'Contact seller for handover'}
+                          </h2>
+                        </div>
+                        <span className="status-label status-ended">
+                          {currentAuction.winnerName || 'WINNER'}
+                        </span>
+                      </div>
+
+                      {handoverContact ? (
+                        <div className="handover-contact-card">
+                          <div className="handover-person">
+                            <Avatar name={handoverContact.name} />
+                            <div>
+                              <strong>{handoverContact.name}</strong>
+                              <small>
+                                {handoverContact.role === 'winner'
+                                  ? 'Winning bidder'
+                                  : 'Verified seller'}{' '}
+                                · Winning bid {money(currentAuction.currentBid)}
+                              </small>
+                            </div>
+                          </div>
+                          <div className="handover-contact-meta">
+                            <span>
+                              <MapPin size={14} /> {handoverContact.city}
+                            </span>
+                            <a href={'mailto:' + handoverContact.email}>
+                              <Mail size={14} /> {handoverContact.email}
+                            </a>
+                            <a href={'tel:' + handoverContact.phone}>
+                              <Phone size={14} /> {handoverContact.phone}
+                            </a>
+                          </div>
+                          <div className="handover-contact-actions">
+                            <a
+                              className="button button-primary button-small"
+                              href={
+                                'mailto:' +
+                                handoverContact.email +
+                                '?subject=' +
+                                encodeURIComponent(
+                                  'BidPH Handover: ' + currentAuction.title
+                                )
+                              }
+                            >
+                              <Mail size={14} /> Email{' '}
+                              {handoverContact.role === 'winner'
+                                ? 'winner'
+                                : 'seller'}
+                            </a>
+                            <button
+                              type="button"
+                              className="button button-outline button-small"
+                              onClick={() => {
+                                const text = `${handoverContact.name} | ${handoverContact.email} | ${handoverContact.phone} (${handoverContact.city})`;
+                                void navigator.clipboard
+                                  ?.writeText(text)
+                                  .then(() =>
+                                    toastMessage('Contact details copied.')
+                                  );
+                              }}
+                            >
+                              Copy contact
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="muted">
+                          {currentAuction.sellerId === user.userId
+                            ? currentAuction.winnerName
+                              ? `Winner: ${currentAuction.winnerName}. Send a message below to coordinate pickup or delivery.`
+                              : 'This auction ended with no winning bids.'
+                            : `Seller: ${currentAuction.sellerName}. Send a message below to coordinate handover.`}
+                        </p>
+                      )}
+
+                      {(currentAuction.winnerId ||
+                        currentAuction.winnerName) && (
+                        <div className="handover-chat-box">
+                          <div className="handover-messages">
+                            {handoverMessages.length ? (
+                              handoverMessages.map(msg => {
+                                const isSelf = msg.senderId === user.userId;
+                                return (
+                                  <div
+                                    key={msg.id}
+                                    className={
+                                      'handover-msg' +
+                                      (isSelf ? ' is-self' : '')
+                                    }
+                                  >
+                                    <div className="handover-msg-meta">
+                                      <strong>
+                                        {isSelf ? 'You' : msg.senderName}
+                                      </strong>
+                                      <small>{timeSince(msg.createdAt)}</small>
+                                    </div>
+                                    <p>{msg.text}</p>
+                                  </div>
+                                );
+                              })
+                            ) : (
+                              <p className="muted">
+                                No messages yet. Start coordinating meetup or
+                                courier details below.
+                              </p>
+                            )}
+                          </div>
+                          <div className="handover-quick-replies">
+                            {[
+                              'Hi! When are you free for pickup?',
+                              'Can we arrange Lalamove / Grab Express?',
+                              'Please share preferred payment & meetup details.',
+                            ].map(template => (
+                              <button
+                                key={template}
+                                type="button"
+                                onClick={() =>
+                                  void sendHandoverMessage(
+                                    currentAuction.id,
+                                    template
+                                  )
+                                }
+                                disabled={handoverBusy}
+                              >
+                                {template}
+                              </button>
+                            ))}
+                          </div>
+                          <form
+                            className="handover-compose"
+                            onSubmit={event => {
+                              event.preventDefault();
+                              void sendHandoverMessage(currentAuction.id);
+                            }}
+                          >
+                            <input
+                              type="text"
+                              value={handoverDraft}
+                              onChange={event =>
+                                setHandoverDraft(event.target.value)
+                              }
+                              placeholder="Write a message about pickup, courier, or payment…"
+                              disabled={handoverBusy}
+                            />
+                            <button
+                              type="submit"
+                              className="button button-primary"
+                              disabled={handoverBusy || !handoverDraft.trim()}
+                            >
+                              <Send size={15} /> Send
+                            </button>
+                          </form>
+                        </div>
+                      )}
+                    </section>
+                  )}
 
                 {currentAuction.status === 'ended' &&
                   user &&
@@ -3642,6 +4225,14 @@ function App() {
                                 </button>
                               </>
                             )}
+                            {item.status === 'ended' && item.winnerName && (
+                              <button
+                                className="button button-primary button-small"
+                                onClick={() => go('/auction/' + item.id)}
+                              >
+                                <MessageSquare size={14} /> Contact winner
+                              </button>
+                            )}
                             <button
                               className="icon-button"
                               onClick={() => go('/auction/' + item.id)}
@@ -3788,8 +4379,9 @@ function App() {
                         </label>
                         <div className="profile-settings-foot">
                           <span>
-                            Your verified sign-in identity is managed securely
-                            by AppDeploy.
+                            {isDemoMode
+                              ? 'Local preview mode active.'
+                              : 'Secured by Supabase Auth & Google OAuth.'}
                           </span>
                           <button
                             className="button button-primary"
@@ -3799,6 +4391,85 @@ function App() {
                           </button>
                         </div>
                       </form>
+                      <div className="sms-settings-box">
+                        <div className="panel-title">
+                          <h3>SMS alerts &amp; phone verification</h3>
+                          <span>SEMAPHORE / TWILIO SMS</span>
+                        </div>
+                        <p className="muted">
+                          Verify your Philippine mobile number to receive instant
+                          SMS alerts when you are outbid or win an auction.
+                        </p>
+                        <div className="sms-verify-row">
+                          <input
+                            type="tel"
+                            value={smsPhone || session?.profile.phone || ''}
+                            onChange={event => setSmsPhone(event.target.value)}
+                            placeholder="+63 917 123 4567"
+                            aria-label="Mobile number for SMS alerts"
+                          />
+                          <button
+                            type="button"
+                            className="button button-outline"
+                            disabled={smsBusy || !(smsPhone || session?.profile.phone)}
+                            onClick={async () => {
+                              const target = (smsPhone || session?.profile.phone || '').trim();
+                              setSmsBusy(true);
+                              try {
+                                await api.post('/api/sms/send-otp', { phone: target });
+                                setSmsStep('sent');
+                                toastMessage('Verification SMS sent to ' + target);
+                              } catch (error) {
+                                toastMessage(getError(error));
+                              } finally {
+                                setSmsBusy(false);
+                              }
+                            }}
+                          >
+                            <Phone size={14} />{' '}
+                            {smsBusy ? 'Sending…' : 'Send SMS code'}
+                          </button>
+                        </div>
+                        {smsStep === 'sent' && (
+                          <div className="sms-verify-row">
+                            <input
+                              type="text"
+                              value={smsCode}
+                              onChange={event => setSmsCode(event.target.value)}
+                              placeholder="Enter 6-digit SMS code"
+                              maxLength={6}
+                            />
+                            <button
+                              type="button"
+                              className="button button-primary"
+                              disabled={smsBusy || smsCode.trim().length < 4}
+                              onClick={async () => {
+                                const target = (smsPhone || session?.profile.phone || '').trim();
+                                setSmsBusy(true);
+                                try {
+                                  await api.post('/api/sms/verify-otp', {
+                                    phone: target,
+                                    code: smsCode.trim(),
+                                  });
+                                  setSmsStep('verified');
+                                  toastMessage('Phone number verified for SMS alerts!');
+                                } catch (error) {
+                                  toastMessage(getError(error));
+                                } finally {
+                                  setSmsBusy(false);
+                                }
+                              }}
+                            >
+                              Verify code
+                            </button>
+                          </div>
+                        )}
+                        {smsStep === 'verified' && (
+                          <p className="bid-hint bid-hint-leading">
+                            Phone verified! SMS outbid and win alerts are active.
+                          </p>
+                        )}
+                      </div>
                     </section>
                   )}
                   <section className="detail-panel">
@@ -5219,6 +5890,260 @@ function App() {
         </div>
       )}
 
+      {signInModalOpen && (
+        <div
+          className="signin-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="signin-modal-title"
+          onMouseDown={() => !signInBusy && setSignInModalOpen(false)}
+        >
+          <div
+            className="signin-dialog"
+            onMouseDown={event => event.stopPropagation()}
+          >
+            <div className="signin-modal-head">
+              <div>
+                <span className="section-kicker">
+                  <span /> BIDPH ACCOUNT
+                </span>
+                <h2 id="signin-modal-title">
+                  {signInMode === 'signup'
+                    ? 'Create your BidPH account'
+                    : 'Welcome back to BidPH'}
+                </h2>
+                <p>
+                  {signInMode === 'signup'
+                    ? 'Join live Philippine auctions as a verified buyer or seller.'
+                    : 'Bid on live lots, get instant outbid alerts, and manage listings.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => !signInBusy && setSignInModalOpen(false)}
+                aria-label="Close sign in dialog"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="signin-tabs" role="tablist" aria-label="Account action">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={signInMode === 'signin'}
+                className={signInMode === 'signin' ? 'active' : ''}
+                onClick={() => {
+                  setSignInMode('signin');
+                  setSignInError('');
+                }}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={signInMode === 'signup'}
+                className={signInMode === 'signup' ? 'active' : ''}
+                onClick={() => {
+                  setSignInMode('signup');
+                  setSignInError('');
+                }}
+              >
+                Create account
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="button button-google button-large signin-google-full"
+              onClick={() => void signInWithGoogle()}
+              disabled={signInBusy}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 18 18"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path
+                  fill="#4285F4"
+                  d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M9 3.58c1.32 0 2.5.45 3.44 1.34l2.58-2.58C13.46.9 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58Z"
+                />
+              </svg>
+              {signInBusy ? 'Connecting to Google…' : 'Continue with Google'}
+            </button>
+
+            <div className="signin-divider">
+              <span>or continue with email</span>
+            </div>
+
+            <form
+              className="signin-email-form"
+              onSubmit={event => {
+                event.preventDefault();
+                const email = signInEmail.trim();
+                if (!email || !email.includes('@')) {
+                  setSignInError('Please enter a valid email address.');
+                  return;
+                }
+                if (signInMode === 'signup' && signInName.trim().length < 2) {
+                  setSignInError('Please enter your full name (at least 2 characters).');
+                  return;
+                }
+                const derivedName =
+                  signInName.trim() ||
+                  email
+                    .split('@')[0]
+                    .replace(/[._-]+/g, ' ')
+                    .replace(/\b\w/g, c => c.toUpperCase());
+                void completeModalSignIn({
+                  provider: 'email',
+                  email,
+                  name: derivedName,
+                  accountType: signInMode === 'signup' ? signInRole : undefined,
+                  userId:
+                    signInMode === 'signup'
+                      ? 'user-' +
+                        email
+                          .toLowerCase()
+                          .replace(/[^a-z0-9]/g, '-')
+                          .slice(0, 24)
+                      : undefined,
+                });
+              }}
+            >
+              {signInMode === 'signup' && (
+                <label>
+                  Full name
+                  <input
+                    type="text"
+                    value={signInName}
+                    onChange={event => setSignInName(event.target.value)}
+                    placeholder="e.g. Carlo Mendoza"
+                    required
+                  />
+                </label>
+              )}
+              <label>
+                Email address
+                <input
+                  type="email"
+                  value={signInEmail}
+                  onChange={event => setSignInEmail(event.target.value)}
+                  placeholder="you@example.com"
+                  required
+                />
+              </label>
+              {signInMode === 'signup' && (
+                <div className="signin-role-picker">
+                  <span>I want to</span>
+                  <div className="signin-role-pills">
+                    <button
+                      type="button"
+                      className={signInRole === 'buyer' ? 'selected' : ''}
+                      onClick={() => setSignInRole('buyer')}
+                    >
+                      Bid & buy
+                    </button>
+                    <button
+                      type="button"
+                      className={signInRole === 'seller' ? 'selected' : ''}
+                      onClick={() => setSignInRole('seller')}
+                    >
+                      Sell & list items
+                    </button>
+                  </div>
+                </div>
+              )}
+              {signInError && <p className="onboarding-error">{signInError}</p>}
+              {signInNotice && (
+                <p className="bid-hint bid-hint-leading">{signInNotice}</p>
+              )}
+              <button
+                type="submit"
+                className="button button-primary button-large"
+                disabled={signInBusy}
+              >
+                <Mail size={16} />
+                {signInBusy
+                  ? 'Signing in…'
+                  : signInMode === 'signup'
+                  ? 'Create account & sign in'
+                  : 'Sign in with email'}
+              </button>
+            </form>
+
+            {isDemoMode && (
+              <div className="signin-personas">
+                <small>Quick demo accounts</small>
+                <div className="signin-persona-row">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void completeModalSignIn({
+                        userId: 'user-cj',
+                        name: 'CJ Reyes',
+                        email: 'cj.reyes@example.com',
+                        accountType: 'buyer',
+                        isAdmin: false,
+                      })
+                    }
+                    disabled={signInBusy}
+                  >
+                    CJ Reyes · Buyer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void completeModalSignIn({
+                        userId: 'user-mara',
+                        name: 'Mara Santos',
+                        email: 'mara.santos@example.com',
+                        accountType: 'seller',
+                        isAdmin: false,
+                      })
+                    }
+                    disabled={signInBusy}
+                  >
+                    Mara Santos · Seller
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void completeModalSignIn({
+                        userId: 'user-admin',
+                        name: 'BidPH Moderator',
+                        email: 'admin@bidph.local',
+                        accountType: 'seller',
+                        isAdmin: true,
+                      })
+                    }
+                    disabled={signInBusy}
+                  >
+                    Admin
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <ConfirmDialog
         open={pendingBidAmount !== null && Boolean(selectedAuction)}
         title="Confirm your bid"
@@ -5271,6 +6196,16 @@ function App() {
             <X size={15} />
           </button>
         </div>
+      )}
+      {headerScrolled && (
+        <button
+          type="button"
+          className="back-to-top-pill"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          aria-label="Back to top"
+        >
+          <ArrowUpRight size={14} style={{ transform: 'rotate(-45deg)' }} /> Top
+        </button>
       )}
       {user &&
         (path === '/home' ||
