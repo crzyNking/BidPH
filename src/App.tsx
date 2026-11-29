@@ -419,7 +419,7 @@ function ProductVisual({
   return (
     <div className={'product-visual' + (large ? ' product-visual-large' : '')}>
       {image ? (
-        <img src={image} alt={auction.title} loading="lazy" />
+        <img src={image} alt={auction.title} loading="lazy" decoding="async" />
       ) : (
         <div className="product-placeholder">
           <Package size={large ? 52 : 36} strokeWidth={1.25} />
@@ -2306,6 +2306,7 @@ function App() {
                           <img
                             src={currentImage}
                             alt={currentAuction.title}
+                            decoding="async"
                           />
                           <span className="zoom-hint">
                             <ZoomIn size={14} /> View larger
@@ -2335,6 +2336,8 @@ function App() {
                             <img
                               src={image}
                               alt={currentAuction.title + ' ' + (index + 1)}
+                              loading="lazy"
+                              decoding="async"
                             />
                           </button>
                         ))}
@@ -3628,6 +3631,8 @@ function App() {
                                   className="activity-thumb"
                                   src={bid.auctionImage}
                                   alt=""
+                                  loading="lazy"
+                                  decoding="async"
                                 />
                               ) : (
                                 <span className="activity-thumb activity-thumb-empty">

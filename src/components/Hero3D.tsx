@@ -14,6 +14,14 @@ import './Hero3D.css';
 
 const CUSTOM_MODEL_URL = '/models/good-find.glb';
 
+function cleanModelMaterial(material: THREE.Material): void {
+  material.side = THREE.FrontSide;
+  material.needsUpdate = true;
+  if (material instanceof THREE.MeshStandardMaterial) {
+    material.envMapIntensity = 0.9;
+  }
+}
+
 /**
  * Clean, organized Three.js hero scene. Layered behind DOM content;
  * aria-hidden + pointer-events:none; silent 2D fallback; reduced-motion safe;
@@ -48,7 +56,7 @@ export default function Hero3D() {
     renderer.setPixelRatio(cappedPixelRatio(window.devicePixelRatio || 1, mobile));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = mobile ? 1.08 : 1.12;
     renderer.shadowMap.enabled = !mobile;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.domElement.style.width = '100%';
@@ -58,8 +66,8 @@ export default function Hero3D() {
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
-    camera.position.set(0, 2.1, 3.4);
-    camera.lookAt(0, 0.05, 0);
+    camera.position.set(0, 1.95, mobile ? 4.2 : 3.75);
+    camera.lookAt(0, 0.12, 0);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envScene = new RoomEnvironment();
@@ -104,14 +112,24 @@ export default function Hero3D() {
         box.getSize(size);
         box.getCenter(center);
         const maxDim = Math.max(size.x, size.y, size.z) || 1;
-        const scale = 0.55 / maxDim;
+        const scale = (mobile ? 0.46 : 0.55) / maxDim;
         model.scale.setScalar(scale);
-        model.position.sub(center.multiplyScalar(scale));
+        model.position.set(
+          -center.x * scale,
+          -box.min.y * scale,
+          -center.z * scale
+        );
         model.traverse(o => {
           const m = o as THREE.Mesh;
           if (m.isMesh) {
             m.castShadow = !mobile;
             m.receiveShadow = !mobile;
+            m.frustumCulled = true;
+            if (Array.isArray(m.material)) {
+              m.material.forEach(cleanModelMaterial);
+            } else {
+              cleanModelMaterial(m.material);
+            }
           }
         });
         customSlot.add(model);

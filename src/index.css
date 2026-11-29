@@ -51,6 +51,16 @@ img { max-width: 100%; display: block; }
 .header-actions { display: flex; gap: 14px; align-items: center; }
 .header-icon, .mobile-menu-button, .icon-button { position: relative; padding: 8px; border: 0; color: #283853; background: transparent; display: inline-grid; place-items: center; }
 .header-icon:hover, .icon-button:hover { color: var(--blue); }
+/* smooth scrolling, disabled under reduced-motion */
+html { scroll-behavior: smooth; }
+
+/* interaction states */
+.button:active { transform: translateY(0); }
+.button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.button:disabled { cursor: not-allowed; opacity: .55; transform: none; box-shadow: none; }
+.button:disabled:hover { transform: none; }
+.icon-button:active, .watch-button:active { transform: scale(.94); }
+
 .button { display: inline-flex; gap: 9px; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 7px; padding: 11px 16px; font-size: 12px; font-weight: 700; transition: transform .18s, background .18s, box-shadow .18s; }
 .button:hover:not(:disabled) { transform: translateY(-1px); }
 .button-primary { color: white; background: var(--blue); box-shadow: 0 7px 17px rgba(34,87,238,.16); }
@@ -136,7 +146,7 @@ img { max-width: 100%; display: block; }
 .section-heading p { margin: 0; color: var(--muted); font-size: 12px; }
 .section-heading > .button { margin-bottom: 3px; }
 .auction-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 17px; }
-.auction-card { position: relative; overflow: hidden; border: 1px solid #e6eaf1; border-radius: 10px; background: white; transition: transform .25s, box-shadow .25s, border-color .25s; }
+.auction-card { position: relative; overflow: hidden; border: 1px solid #e6eaf1; border-radius: 10px; background: white; transition: transform .25s, box-shadow .25s, border-color .25s; content-visibility: auto; contain-intrinsic-size: auto 420px; }
 .auction-card:hover { transform: translateY(-4px); border-color: #d6deed; box-shadow: 0 13px 30px rgba(16,29,54,.08); }
 .card-image-button { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; }
 .product-visual { width: 100%; aspect-ratio: 1.25 / 1; position: relative; display: grid; place-items: center; overflow: hidden; background: linear-gradient(140deg, #edf2ff, #f8faff 62%, #e6edff); }

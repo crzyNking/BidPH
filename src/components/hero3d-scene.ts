@@ -126,7 +126,18 @@ export function buildPesoCoin(mobile = false): THREE.Group {
   rim.name = 'coin-rim';
   rim.rotation.x = Math.PI / 2;
 
-  group.add(front, back, rim);
+  const edge = new THREE.Mesh(
+    new THREE.TorusGeometry(radius * 0.94, 0.018, mobile ? 6 : 10, seg),
+    new THREE.MeshStandardMaterial({
+      color: 0xf8df9a,
+      metalness: 0.8,
+      roughness: 0.28,
+    })
+  );
+  edge.name = 'coin-edge';
+  edge.position.z = depth / 2 + 0.003;
+
+  group.add(front, back, rim, edge);
   return group;
 }
 
@@ -210,6 +221,7 @@ function buildCustomPlaceholder(mobile = false): THREE.Object3D {
 export function buildOrganizedStage(mobile = false): { stage: THREE.Group; slots: THREE.Object3D[] } {
   const stage = new THREE.Group();
   stage.name = 'stage';
+  stage.position.y = mobile ? -0.02 : 0.02;
 
   const cell = mobile ? 1.05 : 1.35;
   const cells: Array<[number, number]> = [
