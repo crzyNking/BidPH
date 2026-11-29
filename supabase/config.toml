@@ -1,0 +1,25 @@
+project_id = "bidph"
+
+# BidPH remote project configuration.
+#
+# Push with:
+#   supabase config push --project-ref qjxlnmqdsceqyvrmsaut
+#
+# Only the properties declared below are managed; everything else on the
+# hosted project is left untouched.
+
+[auth]
+# Public URL of the deployed application (Vercel production alias).
+site_url = "https://bidph.vercel.app"
+
+# Exact URLs Auth is permitted to redirect to after a successful sign-in.
+# - the Vercel production aliases
+# - preview deployments (wildcard)
+# - local development (vite dev server)
+additional_redirect_urls = [
+  "https://bidph.vercel.app",
+  "https://bidph-davids-projects-1c3cc985.vercel.app",
+  "https://*.vercel.app",
+  "http://127.0.0.1:5199",
+  "http://localhost:5199",
+]
