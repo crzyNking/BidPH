@@ -2469,6 +2469,16 @@ function App() {
             >
               Explore
             </a>
+            <a
+              className={
+                'nav-link-plain' + (path === '/categories' ? ' nav-active' : '')
+              }
+              href="#/categories"
+              onClick={() => go('/categories')}
+              aria-current={path === '/categories' ? 'page' : undefined}
+            >
+              Categories
+            </a>
             <button
               type="button"
               className={
@@ -2708,8 +2718,23 @@ function App() {
                       <strong>{session?.profile.name || user.name}</strong>
                       <small>{user.email}</small>
                     </div>
-                    <a href="#/account">
-                      <User size={15} /> My account &amp; bids
+                    <a href="#/account" onClick={() => { setAccountTab('profile'); go('/account'); }}>
+                      <User size={15} /> My account
+                    </a>
+                    <a href="#/account" onClick={() => { setAccountTab('bids'); go('/account'); }}>
+                      <Gavel size={15} /> My bids
+                    </a>
+                    <a href="#/account" onClick={() => { setAccountTab('watchlist'); go('/account'); }}>
+                      <Heart size={15} /> Watchlist
+                    </a>
+                    <a href="#/account" onClick={() => { setAccountTab('wins'); go('/account'); }}>
+                      <CheckCircle2 size={15} /> Won auctions
+                    </a>
+                    <a href="#/account" onClick={() => { setAccountTab('notifications'); go('/account'); }}>
+                      <Bell size={15} /> Notifications
+                    </a>
+                    <a href="#/account" onClick={() => { setAccountTab('profile'); go('/account'); }}>
+                      <ShieldCheck size={15} /> Settings
                     </a>
                     <a href="#/seller">
                       <Store size={15} /> Seller studio
@@ -6162,7 +6187,28 @@ function App() {
             )}
           </section>
         )}
-      </main>
+      
+        {path === '/categories' && (
+          <section className="page-wrap categories-page">
+            <div className="page-intro">
+              <div className="section-kicker">BROWSE THE MARKET</div>
+              <h1>Categories <em>.</em></h1>
+              <p>Jump straight to what you are looking for.</p>
+            </div>
+            {categories.filter(c => c.active !== false).length ? (
+              <div className="category-admin-list categories-grid">
+                {categories.filter(c => c.active !== false).map(category => (
+                  <button type="button" key={category.id} className="category-card" onClick={() => { setCategoryFilter(category.id); go('/explore'); }}>
+                    <span>{category.name}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="muted">No categories yet.</p>
+            )}
+          </section>
+        )}
+</main>
 
       <footer className="site-footer">
         <div className="footer-top">
