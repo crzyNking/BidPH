@@ -6239,6 +6239,19 @@ function App() {
             </div>
           </section>
         )}
+
+        {path === '/home' && (
+          <section className="page-section seller-promo-section">
+            <div className="seller-promo">
+              <div>
+                <div className="section-kicker">FOR SELLERS</div>
+                <h2>Put your next good find on the block.</h2>
+                <p>List clearly, set your own starting bid and duration, and reach buyers across the Philippines. No wallet or online payment — you coordinate handover and payment directly.</p>
+              </div>
+              <button type="button" className="button button-primary button-large" onClick={() => go('/sell')}>Start selling</button>
+            </div>
+          </section>
+        )}
 </main>
 
       <footer className="site-footer">
