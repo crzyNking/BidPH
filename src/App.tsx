@@ -2270,6 +2270,14 @@ function App() {
         .slice(0, 4),
     [liveAuctions]
   );
+  const recentlyListed = useMemo(
+    () =>
+      [...marketAuctions]
+        .filter(item => item.status === 'active' && (item.endAt || 0) > heroNow)
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+        .slice(0, 4),
+    [marketAuctions, heroNow]
+  );
   const featuredAuction =
     endingSoon.length
       ? endingSoon[Math.min(heroFeaturedIndex, endingSoon.length - 1)]
@@ -6206,6 +6214,29 @@ function App() {
             ) : (
               <p className="muted">No categories yet.</p>
             )}
+          </section>
+        )}
+
+        {path === '/home' && recentlyListed.length > 0 && (
+          <section className="page-section recently-listed-section">
+            <div className="section-heading">
+              <div>
+                <div className="section-kicker">JUST ON THE BLOCK</div>
+                <h2>Recently listed <em>.</em></h2>
+              </div>
+              <button type="button" className="button button-outline" onClick={() => go('/explore')}>View all</button>
+            </div>
+            <div className="auction-grid">
+              {recentlyListed.map(item => (
+                <AuctionCard
+                  key={item.id}
+                  auction={item}
+                  watched={watchIds.includes(item.id)}
+                  onWatch={toggleWatch}
+                  onOpen={id => go('/auction/' + id)}
+                />
+              ))}
+            </div>
           </section>
         )}
 </main>
