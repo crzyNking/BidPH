@@ -44,6 +44,7 @@ const mapAuction = (row: any) => ({
   description: row.description,
   categoryId: row.category_id,
   categoryName: row.category_name,
+  condition: row.condition || undefined,
   images: Array.isArray(row.images) ? row.images : [],
   imagePaths: Array.isArray(row.image_paths) ? row.image_paths : [],
   sellerId: row.seller_id,
@@ -294,6 +295,9 @@ const handle = async (
         description: String(data.description || '').trim(),
         category_id: data.categoryId,
         category_name: cat?.name || 'General',
+        condition: typeof data.condition === 'string' && data.condition.trim()
+          ? data.condition.trim().slice(0, 40)
+          : null,
         images: Array.isArray(data.images) ? data.images : [],
         image_paths: Array.isArray(data.imagePaths) ? data.imagePaths : [],
         seller_id: authData.user.id,
@@ -321,6 +325,9 @@ const handle = async (
         .update({
           ...(data?.title ? { title: data.title } : {}),
           ...(data?.description ? { description: data.description } : {}),
+          ...(typeof data?.condition === 'string'
+            ? { condition: data.condition.trim() || null }
+            : {}),
           updated_at: new Date().toISOString(),
         })
         .eq('id', id)
@@ -384,6 +391,9 @@ const handle = async (
         throw makeError('bid_too_low', 400, { minimumBid });
       }
       throw makeError(msg, 400);
+    }
+    if (result?.ok === false) {
+      throw makeError(String(result.error || 'bid_failed'), 400);
     }
 
     // Best-effort SMS outbid alert if previous bidder opted in with a phone number.
@@ -715,6 +725,39 @@ const auth = {
     const { data } = await getSupabase().auth.getUser();
     return toAppUser(data.user);
   },
+  signInWithPassword: async (email: string, password: string) => {
+    const { error } = await getSupabase().auth.signInWithPassword({
+      email,
+      password,
+    });
+    if (error) throw error;
+  },
+  signUpWithPassword: async (
+    email: string,
+    password: string,
+    metadata?: Record<string, unknown>
+  ) => {
+    const { data, error } = await getSupabase().auth.signUp({
+      email,
+      password,
+      options: {
+        emailRedirectTo: window.location.origin,
+        data: metadata,
+      },
+    });
+    if (error) throw error;
+    return { needsEmailConfirmation: !data.session };
+  },
+  resetPasswordForEmail: async (email: string, redirectTo: string) => {
+    const { error } = await getSupabase().auth.resetPasswordForEmail(email, {
+      redirectTo,
+    });
+    if (error) throw error;
+  },
+  updatePassword: async (password: string) => {
+    const { error } = await getSupabase().auth.updateUser({ password });
+    if (error) throw error;
+  },
   signInWithRedirect: async (options?: SignInOptions) => {
     const sb = getSupabase();
     if (options?.provider === 'email' && options.email) {
@@ -740,11 +783,13 @@ const auth = {
   signOut: async () => {
     await getSupabase().auth.signOut();
   },
-  onAuthStateChanged: (callback: (user: SupabaseAppUser | null) => void) => {
+  onAuthStateChanged: (
+    callback: (user: SupabaseAppUser | null, event?: string) => void
+  ) => {
     const sb = getSupabase();
     void sb.auth.getUser().then(({ data }) => callback(toAppUser(data.user)));
-    const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
-      callback(toAppUser(session?.user ?? null));
+    const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
+      callback(toAppUser(session?.user ?? null), event);
     });
     return () => {
       sub.subscription.unsubscribe();

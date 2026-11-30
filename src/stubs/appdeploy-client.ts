@@ -96,6 +96,7 @@ type MockAuction = {
   description: string;
   categoryId: string;
   categoryName: string;
+  condition?: string;
   images: string[];
   imagePaths: string[];
   sellerId: string;
@@ -790,6 +791,10 @@ const handle = async (
       id,
       title: String(body.title || 'New listing').trim(),
       description: String(body.description || 'Listed via BidPH Seller Studio.').trim(),
+      condition:
+        typeof body.condition === 'string' && body.condition.trim()
+          ? body.condition.trim().slice(0, 40)
+          : undefined,
       categoryId: String(body.categoryId || categories[0].id),
       categoryName:
         categories.find(item => item.id === body.categoryId)?.name ||
@@ -1257,6 +1262,47 @@ const auth = {
   getUser: (): Promise<StubUser | null> => {
     return Promise.resolve(state.signedIn ? { ...state.viewer } : null);
   },
+  signInWithPassword: (email: string, password: string) => {
+    if (!email.includes('@') || password.length < 6)
+      return Promise.reject(makeError('invalid_credentials', 400));
+    state.signedIn = true;
+    state.viewer.email = email.trim();
+    state.profile.email = email.trim();
+    persistState();
+    notifyAuthListeners();
+    return Promise.resolve();
+  },
+  signUpWithPassword: (
+    email: string,
+    password: string,
+    metadata?: Record<string, unknown>
+  ) => {
+    if (!email.includes('@') || password.length < 6)
+      return Promise.reject(makeError('weak_password', 400));
+    state.signedIn = true;
+    state.viewer.email = email.trim();
+    state.profile.email = email.trim();
+    if (typeof metadata?.name === 'string') {
+      state.viewer.name = metadata.name as string;
+      state.profile.name = metadata.name as string;
+    }
+    if (metadata?.accountType === 'seller' || metadata?.accountType === 'buyer') {
+      state.profile.accountType = metadata.accountType as 'buyer' | 'seller';
+    }
+    persistState();
+    notifyAuthListeners();
+    return Promise.resolve({ needsEmailConfirmation: false });
+  },
+  resetPasswordForEmail: (email: string, _redirectTo: string) => {
+    if (!email.includes('@'))
+      return Promise.reject(makeError('invalid_email', 400));
+    return Promise.resolve();
+  },
+  updatePassword: (password: string) => {
+    if (password.length < 6)
+      return Promise.reject(makeError('weak_password', 400));
+    return Promise.resolve();
+  },
   signInWithRedirect: (options?: SignInOptions) => {
     state.signedIn = true;
     if (options?.userId) state.viewer.userId = options.userId;
@@ -1285,7 +1331,9 @@ const auth = {
     notifyAuthListeners();
     return Promise.resolve();
   },
-  onAuthStateChanged: (callback: (user: StubUser | null) => void) => {
+  onAuthStateChanged: (
+    callback: (user: StubUser | null, event?: string) => void
+  ) => {
     authListeners.add(callback);
     callback(state.signedIn ? { ...state.viewer } : null);
     return () => {

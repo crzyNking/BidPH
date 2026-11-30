@@ -42,6 +42,7 @@ type Auction = {
   description: string;
   categoryId: string;
   categoryName: string;
+  condition?: string;
   imagePaths: string[];
   sellerId: string;
   sellerName: string;
@@ -578,6 +579,7 @@ const routes = {
         title?: string;
         description?: string;
         categoryId?: string;
+        condition?: string;
         imagePaths?: string[];
         startingBid?: number;
         minIncrement?: number;
@@ -628,6 +630,10 @@ const routes = {
         id,
         title,
         description,
+        condition:
+          typeof body.condition === 'string' && body.condition.trim()
+            ? body.condition.trim().slice(0, 40)
+            : undefined,
         categoryId: category.id,
         categoryName: category.name,
         imagePaths,
@@ -691,6 +697,7 @@ const routes = {
       const body = (ctx.body || {}) as {
         title?: string;
         description?: string;
+        condition?: string;
         imagePaths?: string[];
         minIncrement?: number;
       };
@@ -706,6 +713,10 @@ const routes = {
         if (description.length < 20 || description.length > 5000)
           return json({ error: 'invalid_description' }, 400);
         patch.description = description;
+      }
+      if (body.condition !== undefined) {
+        const condition = body.condition.trim();
+        patch.condition = condition ? condition.slice(0, 40) : null;
       }
       if (body.minIncrement !== undefined) {
         if (!isWholePeso(body.minIncrement))

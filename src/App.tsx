@@ -25,6 +25,7 @@ import {
   Clock3,
   Command,
   Eye,
+  EyeOff,
   Gavel,
   Heart,
   ImagePlus,
@@ -58,7 +59,8 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { api, auth, isDemoMode, notifications, ws } from '@appdeploy/client';
-import Hero3D from './components/Hero3D';
+import { getAppRouteFromHash } from './lib/app-route';
+import { isClosingWithin15Minutes } from './lib/auction-filters';
 import { isSupabaseConfigured } from './lib/supabase';
 
 type UserInfo = {
@@ -88,6 +90,7 @@ type Auction = {
   description: string;
   categoryId: string;
   categoryName: string;
+  condition?: string;
   images?: string[];
   imagePaths?: string[];
   sellerId: string;
@@ -216,6 +219,40 @@ function getError(error: unknown) {
     value?.message ||
     'Something went wrong. Please try again.'
   );
+}
+
+function getBidError(error: unknown, minimumBid?: number) {
+  const detail = error as {
+    response?: { data?: { error?: string; minimumBid?: number } };
+  };
+  const code = detail?.response?.data?.error;
+  const minimum = minimumBid || detail?.response?.data?.minimumBid;
+  switch (code) {
+    case 'another_bid_was_accepted_first':
+      return minimum
+        ? `Another bid was accepted first. The new minimum is ${money(minimum)}.`
+        : 'Another bid was accepted first. Reloading the latest auction state.';
+    case 'bid_too_low':
+      return minimum
+        ? `Someone bid while you were typing. The minimum is now ${money(minimum)}.`
+        : 'Someone bid while you were typing. The minimum has changed.';
+    case 'already_leading_this_auction':
+      return 'You are already the highest bidder.';
+    case 'sellers_cannot_bid_on_own_listings':
+      return 'You cannot bid on your own listing.';
+    case 'auction_is_not_live':
+      return 'This auction is no longer open for bidding.';
+    case 'bid_cooldown':
+      return 'Please wait a moment before placing another bid.';
+    case 'bid_must_be_a_whole_peso_amount':
+      return 'Enter a whole-peso bid amount.';
+    case 'bid_amount_too_large':
+      return 'That bid is above the allowed amount.';
+    case 'invalid_bid_request_id':
+      return 'Your bid could not be submitted safely. Please try again.';
+    default:
+      return getError(error);
+  }
 }
 
 function useCountdown(endAt?: number | null) {
@@ -462,6 +499,18 @@ function AuctionCard({
   const nextMin = auction.bidCount
     ? auction.currentBid + auction.minIncrement
     : auction.startingBid;
+  const cardStatus =
+    auction.status === 'ended' || time.ended
+      ? 'Ended'
+      : auction.status === 'pending'
+        ? 'Awaiting approval'
+        : auction.status === 'rejected'
+          ? 'Rejected'
+          : auction.status === 'removed'
+            ? 'Removed'
+            : time.urgent
+              ? 'Ending soon'
+              : 'Live';
   return (
     <article
       className={
@@ -485,11 +534,7 @@ function AuctionCard({
             }
           >
             <span className="live-dot" />
-            {time.ended
-              ? 'Ended'
-              : time.urgent
-              ? 'Ending soon'
-              : `${auction.bidCount} ${auction.bidCount === 1 ? 'bid' : 'bids'}`}
+            {cardStatus}
           </span>
         </div>
         <button
@@ -501,9 +546,13 @@ function AuctionCard({
         </button>
       </div>
       <div className="auction-card-body">
-        <button className="card-title" onClick={() => onOpen(auction.id)}>
-          {auction.title}
-        </button>
+        <span className="card-category-eyebrow">{auction.categoryName}</span>
+        {auction.condition && (
+          <span className="card-condition-eyebrow">{auction.condition}</span>
+        )}
+        <h3 className="card-title">
+          <button onClick={() => onOpen(auction.id)}>{auction.title}</button>
+        </h3>
         <div className="card-price-row">
           <div>
             <span className="eyebrow">
@@ -512,6 +561,9 @@ function AuctionCard({
             <strong>{money(auction.currentBid)}</strong>
             <small className="card-next-min">
               {time.ended ? 'Final price' : `Next ${money(nextMin)}`}
+            </small>
+            <small className="card-bid-count">
+              {auction.bidCount} {auction.bidCount === 1 ? 'bid' : 'bids'}
             </small>
           </div>
           <div className={'time-cell' + (time.urgent ? ' time-urgent' : '')}>
@@ -532,7 +584,11 @@ function AuctionCard({
             className="card-bid-cta"
             onClick={() => onOpen(auction.id)}
           >
-            {time.ended ? 'Results' : 'Bid'} <ArrowUpRight size={13} />
+            {auction.status === 'ended'
+              ? 'View results'
+              : auction.status === 'active' && !time.ended
+                ? 'Bid now'
+                : 'View listing'} <ArrowUpRight size={13} />
           </button>
         </div>
       </div>
@@ -568,11 +624,14 @@ function EmptyState({
 }
 
 function App() {
-  const [route, setRoute] = useState(window.location.hash || '#/home');
+  const [route, setRoute] = useState(() =>
+    getAppRouteFromHash(window.location.hash)
+  );
   const [user, setUser] = useState<UserInfo | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [auctions, setAuctions] = useState<Auction[]>([]);
+  const [marketAuctions, setMarketAuctions] = useState<Auction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedAuction, setSelectedAuction] = useState<Auction | null>(null);
   const [sellerInfo, setSellerInfo] = useState<SellerSummary | null>(null);
@@ -588,8 +647,12 @@ function App() {
   const [priceBand, setPriceBand] = useState('all');
   const [toast, setToast] = useState('');
   const [loading, setLoading] = useState(false);
+  const [heroNow, setHeroNow] = useState(() => Date.now());
+  const [heroFeaturedIndex, setHeroFeaturedIndex] = useState(0);
+  const [tickerIndex, setTickerIndex] = useState(0);
   const [detailLoading, setDetailLoading] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [departmentsOpen, setDepartmentsOpen] = useState(false);
   const [headerScrolled, setHeaderScrolled] = useState(false);
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [liveReady, setLiveReady] = useState(false);
@@ -612,9 +675,11 @@ function App() {
   const [categoryName, setCategoryName] = useState('');
   const [bidAmount, setBidAmount] = useState('');
   const [pendingBidAmount, setPendingBidAmount] = useState<number | null>(null);
+  const [bidError, setBidError] = useState('');
   const [instantBidEnabled, setInstantBidEnabled] = useState(false);
   const [simulatingBid, setSimulatingBid] = useState(false);
   const bidCooldownRef = useRef(0);
+  const detailLoadIdRef = useRef('');
   const [profileName, setProfileName] = useState('');
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingPhone, setOnboardingPhone] = useState('');
@@ -623,13 +688,37 @@ function App() {
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [onboardingError, setOnboardingError] = useState('');
   const [signInBusy, setSignInBusy] = useState(false);
+  const [howItWorksModalOpen, setHowItWorksModalOpen] = useState(false);
   const [signInModalOpen, setSignInModalOpen] = useState(false);
+  const activeDialog = signInModalOpen
+    ? 'signin'
+    : howItWorksModalOpen
+      ? 'how'
+      : null;
   const [signInMode, setSignInMode] = useState<'signin' | 'signup'>('signin');
   const [signInEmail, setSignInEmail] = useState('');
   const [signInName, setSignInName] = useState('');
   const [signInRole, setSignInRole] = useState<'buyer' | 'seller'>('buyer');
+  const [signInPassword, setSignInPassword] = useState('');
+  const [signInPasswordConfirm, setSignInPasswordConfirm] = useState('');
+  const [showSignInPassword, setShowSignInPassword] = useState(false);
+  const [signInEmailMode, setSignInEmailMode] = useState<'password' | 'link'>('password');
+  const [signInView, setSignInView] = useState<'form' | 'recovery' | 'confirmation' | 'password-update'>('form');
+  const [signInFieldErrors, setSignInFieldErrors] = useState<Record<string, string>>({});
   const [signInError, setSignInError] = useState('');
   const [signInNotice, setSignInNotice] = useState('');
+  const bidRequestIdRef = useRef<string | null>(null);
+  const signInDialogRef = useRef<HTMLDivElement | null>(null);
+  const signInTriggerRef = useRef<HTMLElement | null>(null);
+  const howItWorksDialogRef = useRef<HTMLDivElement | null>(null);
+  const howItWorksTriggerRef = useRef<HTMLElement | null>(null);
+  const activeDialogRef = useRef<typeof activeDialog>(activeDialog);
+  activeDialogRef.current = activeDialog;
+  const modalReturnFocusRef = useRef<HTMLElement | null>(null);
+  const modalPreviousOverflowRef = useRef('');
+  const modalSessionRef = useRef(false);
+  const signInBusyRef = useRef(false);
+  const signinBackdropPressRef = useRef(false);
   const [smsPhone, setSmsPhone] = useState('');
   const [smsCode, setSmsCode] = useState('');
   const [smsStep, setSmsStep] = useState<'idle' | 'sent' | 'verified'>('idle');
@@ -639,6 +728,7 @@ function App() {
   const [form, setForm] = useState({
     title: '',
     description: '',
+    condition: '',
     categoryId: '',
     startingBid: '500',
     minIncrement: '50',
@@ -672,7 +762,9 @@ function App() {
   >([]);
   const [handoverDraft, setHandoverDraft] = useState('');
   const [handoverBusy, setHandoverBusy] = useState(false);
-  const [exploreQuickFilter, setExploreQuickFilter] = useState<'all' | 'ending-24h' | 'my-bids'>('all');
+  const [exploreQuickFilter, setExploreQuickFilter] = useState<
+    'all' | 'ending-24h' | 'closing-15m' | 'my-bids'
+  >('all');
   const [dashboardTab, setDashboardTab] = useState('listings');
   const [accountTab, setAccountTab] = useState('profile');
   const [busyAction, setBusyAction] = useState(false);
@@ -701,6 +793,7 @@ function App() {
   const [editForm, setEditForm] = useState({
     title: '',
     description: '',
+    condition: '',
     minIncrement: '50',
   });
   const [editImages, setEditImages] = useState<UploadedImage[]>([]);
@@ -716,6 +809,7 @@ function App() {
   const connectionRef = useRef<ReturnType<typeof ws.connect> | null>(null);
   const connectionIdRef = useRef<string | null>(null);
   const paletteInputRef = useRef<HTMLInputElement | null>(null);
+  const departmentMenuRef = useRef<HTMLDivElement | null>(null);
   const activeAuctionId = route.startsWith('#/auction/')
     ? route.split('/')[2]
     : '';
@@ -740,6 +834,7 @@ function App() {
   const go = useCallback((target: string) => {
     window.location.hash = target;
     setMobileMenu(false);
+    setDepartmentsOpen(false);
     setNotificationOpen(false);
     setSearchOpen(false);
   }, []);
@@ -750,17 +845,35 @@ function App() {
       try {
         const band =
           PRICE_BANDS.find(item => item.id === priceBand) || PRICE_BANDS[0];
-        const response = await api.get('/api/auctions', {
-          params: {
-            q: query,
-            category: categoryFilter === 'all' ? '' : categoryFilter,
-            sort,
-            status: 'active',
-            minPrice: band.min || '',
-            maxPrice: band.max || '',
-          },
-        });
-        setAuctions(response.data as Auction[]);
+        const params = {
+          q: query,
+          category: categoryFilter === 'all' ? '' : categoryFilter,
+          sort,
+          status: 'active',
+          minPrice: band.min || '',
+          maxPrice: band.max || '',
+        };
+        const filteredRequest = api.get('/api/auctions', { params });
+        const marketRequest =
+          !query.trim() &&
+          categoryFilter === 'all' &&
+          priceBand === 'all' &&
+          sort === 'ending'
+            ? filteredRequest
+            : api.get('/api/auctions', { params: { status: 'active' } });
+        const [filteredResponse, marketResponse] = await Promise.allSettled([
+          filteredRequest,
+          marketRequest,
+        ]);
+        if (filteredResponse.status === 'rejected') {
+          throw filteredResponse.reason;
+        }
+        setAuctions(filteredResponse.value.data as Auction[]);
+        if (marketResponse.status === 'fulfilled') {
+          setMarketAuctions(marketResponse.value.data as Auction[]);
+        } else {
+          toastMessage(getError(marketResponse.reason));
+        }
       } catch (error) {
         toastMessage(getError(error));
       } finally {
@@ -773,12 +886,14 @@ function App() {
   const loadDetail = useCallback(
     async (id: string) => {
       if (!id) return;
+      detailLoadIdRef.current = id;
       setDetailLoading(true);
       try {
         const [detail, bids] = await Promise.all([
           api.get('/api/auctions/' + id),
           api.get('/api/auctions/' + id + '/bids'),
         ]);
+        if (detailLoadIdRef.current !== id) return;
         const loadedAuction = detail.data.auction as Auction;
         setSelectedAuction(loadedAuction);
         setSellerInfo(detail.data.seller);
@@ -793,9 +908,11 @@ function App() {
               api.get('/api/auctions/' + id + '/contact'),
               api.get('/api/auctions/' + id + '/messages'),
             ]);
+            if (detailLoadIdRef.current !== id) return;
             setHandoverContact(contactRes.data);
             setHandoverMessages(Array.isArray(msgRes.data) ? msgRes.data : []);
           } catch {
+            if (detailLoadIdRef.current !== id) return;
             setHandoverContact(null);
             setHandoverMessages([]);
           }
@@ -804,10 +921,11 @@ function App() {
           setHandoverMessages([]);
         }
       } catch (error) {
+        if (detailLoadIdRef.current !== id) return;
         setSelectedAuction(null);
         toastMessage(getError(error));
       } finally {
-        setDetailLoading(false);
+        if (detailLoadIdRef.current === id) setDetailLoading(false);
       }
     },
     [toastMessage]
@@ -907,7 +1025,8 @@ function App() {
   );
 
   useEffect(() => {
-    const onHashChange = () => setRoute(window.location.hash || '#/home');
+    const onHashChange = () =>
+      setRoute(getAppRouteFromHash(window.location.hash));
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
@@ -934,6 +1053,22 @@ function App() {
   }, [toastMessage, hydrateSignedInUser]);
 
   useEffect(() => {
+    const unsubscribe = auth.onAuthStateChanged((restored, event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setSignInPassword('');
+        setSignInFieldErrors({});
+        setSignInError('');
+        setSignInNotice('');
+        setSignInView('password-update');
+        setSignInModalOpen(true);
+      } else if (restored) {
+        void hydrateSignedInUser(restored);
+      }
+    });
+    return unsubscribe;
+  }, [hydrateSignedInUser]);
+
+  useEffect(() => {
     void loadCategories();
     void loadAuctions();
   }, [loadCategories, loadAuctions]);
@@ -952,6 +1087,11 @@ function App() {
       setBidHistory([]);
     }
   }, [activeAuctionId, loadDetail]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setHeroNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (path === '/admin' && session?.isAdmin) void loadAdminData();
@@ -1000,6 +1140,7 @@ function App() {
         setEditForm({
           title: auction.title,
           description: auction.description,
+          condition: auction.condition || '',
           minIncrement: String(auction.minIncrement),
         });
         const paths = auction.imagePaths || [];
@@ -1164,6 +1305,27 @@ function App() {
   }, [mobileMenu]);
 
   useEffect(() => {
+    if (!departmentsOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDepartmentsOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !departmentMenuRef.current?.contains(event.target)
+      ) {
+        setDepartmentsOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [departmentsOpen]);
+
+  useEffect(() => {
     if (lightboxIndex === null) return;
     const onKey = (event: KeyboardEvent) => {
       const images = selectedAuction?.images || [];
@@ -1287,16 +1449,83 @@ function App() {
   }, [path, search, categoryFilter, sort, loadAuctions]);
 
   useEffect(() => {
-    if (!signInModalOpen) return;
+    if (!activeDialog) return;
+    if (!modalSessionRef.current) {
+      const activeElement =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      modalReturnFocusRef.current = activeElement;
+      if (activeDialog === 'signin') signInTriggerRef.current = activeElement;
+      else howItWorksTriggerRef.current = activeElement;
+      modalPreviousOverflowRef.current = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      modalSessionRef.current = true;
+    }
+
+    const dialogRef =
+      activeDialog === 'signin' ? signInDialogRef : howItWorksDialogRef;
+    const focusFrame = window.requestAnimationFrame(() => {
+      const firstField = dialogRef.current?.querySelector<HTMLElement>(
+        'input:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+      );
+      firstField?.focus();
+    });
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !signInBusy) setSignInModalOpen(false);
+      const currentDialog = activeDialogRef.current;
+      const currentDialogRef =
+        currentDialog === 'signin'
+          ? signInDialogRef
+          : currentDialog === 'how'
+            ? howItWorksDialogRef
+            : null;
+      if (event.key === 'Escape') {
+        if (currentDialog === 'signin' && !signInBusyRef.current)
+          setSignInModalOpen(false);
+        else if (currentDialog === 'how')
+          setHowItWorksModalOpen(false);
+        return;
+      }
+      if (event.key === 'Tab' && currentDialogRef?.current) {
+        const focusable = Array.from(
+          currentDialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter(element => !element.hasAttribute('aria-hidden'));
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [signInModalOpen, signInBusy]);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      window.removeEventListener('keydown', onKeyDown);
+      if (!activeDialogRef.current && modalSessionRef.current) {
+        document.body.style.overflow = modalPreviousOverflowRef.current;
+        modalSessionRef.current = false;
+        modalReturnFocusRef.current?.focus();
+        modalReturnFocusRef.current = null;
+        signInTriggerRef.current = null;
+        howItWorksTriggerRef.current = null;
+      }
+    };
+  }, [activeDialog]);
 
   const signIn = () => {
     setSignInError('');
+    setSignInFieldErrors({});
+    setSignInNotice('');
+    setSignInView('form');
+    setSignInEmailMode('password');
+    setShowSignInPassword(false);
     setSignInMode('signin');
     setSignInModalOpen(true);
   };
@@ -1304,15 +1533,83 @@ function App() {
   const completeModalSignIn = async (options?: {
     email?: string;
     name?: string;
+    password?: string;
     provider?: 'google' | 'email';
+    action?: 'password-signin' | 'password-signup' | 'recovery';
     accountType?: 'buyer' | 'seller';
     userId?: string;
     isAdmin?: boolean;
   }) => {
     setSignInBusy(true);
+    signInBusyRef.current = true;
     setSignInError('');
     setSignInNotice('');
     try {
+      if (options?.action === 'recovery') {
+        if (options.password) {
+          await auth.updatePassword(signInPassword);
+          setSignInView('form');
+          setSignInMode('signin');
+          setSignInNotice('');
+          setSignInPassword('');
+          toastMessage('Password updated. Sign in with your new password.');
+          return;
+        }
+      }
+      if (options?.action === 'recovery' && options.email) {
+        await auth.resetPasswordForEmail(
+          options.email,
+          window.location.origin
+        );
+        setSignInNotice(
+          `Reset link sent to ${options.email}. Check your inbox before requesting another link.`
+        );
+        setSignInView('recovery');
+        return;
+      }
+      if (
+        options?.action === 'password-signin' &&
+        options.email &&
+        options.password
+      ) {
+        await auth.signInWithPassword(options.email, options.password);
+        const restored = await auth.getUser();
+        if (restored) {
+          await hydrateSignedInUser(restored);
+          setSignInModalOpen(false);
+          toastMessage('Signed in successfully.');
+        }
+        return;
+      }
+      if (
+        options?.action === 'password-signup' &&
+        options.email &&
+        options.password
+      ) {
+        const result = await auth.signUpWithPassword(
+          options.email,
+          options.password,
+          {
+            name: options.name,
+            full_name: options.name,
+            accountType: options.accountType || 'buyer',
+          }
+        );
+        if (result.needsEmailConfirmation) {
+          setSignInView('confirmation');
+          setSignInNotice(
+            `Account created for ${options.email}. Confirm the email before signing in.`
+          );
+          return;
+        }
+        const restored = await auth.getUser();
+        if (restored) {
+          await hydrateSignedInUser(restored);
+          setSignInModalOpen(false);
+          toastMessage('Account created and signed in.');
+        }
+        return;
+      }
       await auth.signInWithRedirect(options);
       if (!isDemoMode && options?.provider === 'email' && options.email) {
         setSignInNotice(
@@ -1335,6 +1632,7 @@ function App() {
       toastMessage(msg);
     } finally {
       setSignInBusy(false);
+      signInBusyRef.current = false;
     }
   };
 
@@ -1420,13 +1718,18 @@ function App() {
       return;
     }
     setBusyAction(true);
+    setBidError('');
     bidCooldownRef.current = Date.now() + 2500;
+    // Stable id per bid intent: reuse across retries for idempotent replay; cleared on success.
+    const requestId =
+      bidRequestIdRef.current ||
+      (bidRequestIdRef.current = window.crypto.randomUUID());
     try {
       const response = await api.post(
         '/api/auctions/' + selectedAuction.id + '/bid',
         {
           amount,
-          requestId: window.crypto.randomUUID(),
+          requestId,
         }
       );
       toastMessage(
@@ -1442,17 +1745,16 @@ function App() {
       ]);
       setBidAmount('');
       setPendingBidAmount(null);
+      bidRequestIdRef.current = null;
     } catch (error) {
       const detail = error as { response?: { data?: { minimumBid?: number } } };
+      const message = getBidError(error, detail?.response?.data?.minimumBid);
+      setBidError(message);
       if (detail?.response?.data?.minimumBid) {
-        toastMessage(
-          'Another bid arrived first. The new minimum is ' +
-            money(detail.response.data.minimumBid) +
-            '.'
-        );
+        toastMessage(message);
         await loadDetail(selectedAuction.id);
       } else {
-        toastMessage(getError(error).replaceAll('_', ' '));
+        toastMessage(message);
       }
     } finally {
       setBusyAction(false);
@@ -1481,6 +1783,8 @@ function App() {
       toastMessage('Your bid must meet the current minimum.');
       return;
     }
+    // start a new bid intent with a fresh idempotency key
+    bidRequestIdRef.current = null;
     if (instantBidEnabled) {
       void placeBid(amount);
       return;
@@ -1629,6 +1933,7 @@ function App() {
         ...current,
         title: '',
         description: '',
+        condition: '',
         startingBid: '500',
       }));
       await loadBuyerSellerData();
@@ -1651,6 +1956,7 @@ function App() {
       await api.put('/api/auctions/' + editAuction.id, {
         title: editForm.title,
         description: editForm.description,
+        condition: editForm.condition || undefined,
         minIncrement: Number(editForm.minIncrement),
         imagePaths: editImages.map(image => image.path),
       });
@@ -1930,13 +2236,33 @@ function App() {
   };
 
   const currentAuction = selectedAuction;
+  const effectiveAuctionEnded = currentAuction
+    ? currentAuction.status === 'ended' ||
+      (currentAuction.endAt !== null &&
+        currentAuction.endAt !== undefined &&
+        currentAuction.endAt <= Date.now())
+    : false;
   const liveAuctions = useMemo(
     () =>
-      auctions.filter(
-        item => item.status === 'active' && (item.endAt || 0) > Date.now()
+      marketAuctions.filter(
+        item => item.status === 'active' && (item.endAt || 0) > heroNow
       ),
-    [auctions]
+    [marketAuctions, heroNow]
   );
+  const closingAuctions = useMemo(
+    () =>
+      liveAuctions.filter(item =>
+        isClosingWithin15Minutes(item.endAt, heroNow)
+      ),
+    [liveAuctions, heroNow]
+  );
+  const tickerAuctions = useMemo(
+    () => [...liveAuctions].sort((a, b) => (a.endAt || 0) - (b.endAt || 0)),
+    [liveAuctions]
+  );
+  const selectedTickerAuction = tickerAuctions.length
+    ? tickerAuctions[tickerIndex % tickerAuctions.length]
+    : null;
   const endingSoon = useMemo(
     () =>
       [...liveAuctions]
@@ -1944,6 +2270,17 @@ function App() {
         .slice(0, 4),
     [liveAuctions]
   );
+  const featuredAuction =
+    endingSoon.length
+      ? endingSoon[Math.min(heroFeaturedIndex, endingSoon.length - 1)]
+      : null;
+  const featuredRemainingSeconds = featuredAuction?.endAt
+    ? Math.max(0, Math.floor((featuredAuction.endAt - heroNow) / 1000))
+    : 0;
+  const featuredRemainingLabel =
+    featuredRemainingSeconds >= 3600
+      ? `${Math.floor(featuredRemainingSeconds / 3600)}h ${Math.floor((featuredRemainingSeconds % 3600) / 60)}m`
+      : `${String(Math.floor(featuredRemainingSeconds / 60)).padStart(2, '0')}:${String(featuredRemainingSeconds % 60).padStart(2, '0')}`;
   const relatedAuctions = useMemo(() => {
     if (!currentAuction) return [];
     const sameCategory = liveAuctions.filter(
@@ -1984,20 +2321,101 @@ function App() {
     ? isEditableAuction(currentAuction, user?.userId)
     : false;
   const unreadCount = notices.filter(notice => !notice.read).length;
+  const myBidAuctionCount = useMemo(
+    () => new Set(myBids.map(bid => bid.auctionId)).size,
+    [myBids]
+  );
   const needsAuth = !user && !authLoading;
+  const moveTicker = (direction: -1 | 1) => {
+    if (!tickerAuctions.length) return;
+    setTickerIndex(
+      index => (index + direction + tickerAuctions.length) % tickerAuctions.length
+    );
+  };
+  const openLiveAuctions = () => {
+    setCategoryFilter('all');
+    setExploreQuickFilter('all');
+    go('/home');
+  };
+  const openClosingAuctions = () => {
+    setCategoryFilter('all');
+    setExploreQuickFilter('closing-15m');
+    go('/explore');
+  };
+  const selectDepartment = (categoryId: string) => {
+    setCategoryFilter(categoryId);
+    setExploreQuickFilter('all');
+    setDepartmentsOpen(false);
+    go('/explore');
+  };
+  const openMyBids = () => {
+    if (!user) {
+      setMobileMenu(false);
+      setDepartmentsOpen(false);
+      void signIn();
+      return;
+    }
+    setAccountTab('bids');
+    go('/account');
+  };
 
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
-      <div className="announcement-bar">
-        <span className="announcement-dot" />
-        Built for local finds, fair bidding, and the thrill of the final
-        seconds.
-        <span className="announcement-right">
-          PHILIPPINES <span>·</span> PHP
-        </span>
+      <div className="auction-ticker-bar">
+        <div className="auction-ticker-focus">
+          <button
+            type="button"
+            className="auction-ticker-control"
+            aria-label="Previous live auction"
+            disabled={tickerAuctions.length === 0}
+            onClick={() => moveTicker(-1)}
+          >
+            <ChevronLeft size={15} />
+          </button>
+          {selectedTickerAuction ? (
+            <>
+              <span className="auction-ticker-live">
+                <span />
+                Live
+              </span>
+              <button
+                type="button"
+                className="auction-ticker-jump"
+                aria-label={`Jump to ${selectedTickerAuction.title} auction details`}
+                onClick={() => go('/auction/' + selectedTickerAuction.id)}
+              >
+                <span className="auction-ticker-title">
+                  {selectedTickerAuction.title}, lot #
+                  {selectedTickerAuction.id.slice(-3).toUpperCase()} closes in
+                </span>
+              </button>
+              <span className="auction-ticker-countdown">
+                <Countdown endAt={selectedTickerAuction.endAt} />
+              </span>
+            </>
+          ) : (
+            <span className="auction-ticker-title" role="status">
+              {loading ? 'Checking live auctions…' : 'No live auctions right now'}
+            </span>
+          )}
+          <button
+            type="button"
+            className="auction-ticker-control"
+            aria-label="Next live auction"
+            disabled={tickerAuctions.length === 0}
+            onClick={() => moveTicker(1)}
+          >
+            <ChevronRight size={15} />
+          </button>
+        </div>
+        <div className="auction-ticker-right">
+          <button type="button" onClick={() => go('/sell')}>Sell an item</button>
+          <button type="button" onClick={() => go('/how-it-works')}>How it works</button>
+          <span>EN · PHP</span>
+        </div>
       </div>
       {!isDemoMode && !isSupabaseConfigured && (
         <div className="setup-warning-bar" role="status">
@@ -2013,7 +2431,7 @@ function App() {
         <div className="header-inner">
           <a href="#/home" className="brand-lockup" onClick={() => go('/home')}>
             <span className="brand-mark">
-              <Gavel size={21} strokeWidth={2.5} />
+              <Clock3 size={20} strokeWidth={2.2} />
             </span>
             <span className="brand-word">
               bid<span>ph</span>
@@ -2026,16 +2444,23 @@ function App() {
             className={'main-nav' + (mobileMenu ? ' nav-open' : '')}
             aria-label="Primary"
           >
-            <a className={path === '/home' ? 'nav-active' : ''} href="#/home" aria-current={path === '/home' ? 'page' : undefined}>
-              Home
+            <a
+              className={'nav-link-with-count' + (path === '/home' ? ' nav-active' : '')}
+              href="#/home"
+              onClick={openLiveAuctions}
+              aria-current={path === '/home' ? 'page' : undefined}
+            >
+              <span><span className="nav-live-dot" />Live</span>
+              <span className="header-nav-count">{liveAuctions.length}</span>
             </a>
             <a
               className={
                 path === '/explore' || path.startsWith('/auction/')
-                  ? 'nav-active'
-                  : ''
+                  ? 'nav-active nav-link-plain'
+                  : 'nav-link-plain'
               }
               href="#/explore"
+              onClick={() => go('/explore')}
               aria-current={
                 path === '/explore' || path.startsWith('/auction/')
                   ? 'page'
@@ -2044,10 +2469,110 @@ function App() {
             >
               Explore
             </a>
-            <a className={path === '/sell' ? 'nav-active' : ''} href="#/sell" aria-current={path === '/sell' ? 'page' : undefined}>
-              Start selling
+            <button
+              type="button"
+              className={
+                'header-nav-action nav-link-with-count' +
+                (path === '/explore' && exploreQuickFilter === 'closing-15m'
+                  ? ' nav-active'
+                  : '')
+              }
+              onClick={openClosingAuctions}
+              aria-current={
+                path === '/explore' && exploreQuickFilter === 'closing-15m'
+                  ? 'page'
+                  : undefined
+              }
+            >
+              <span>Closing</span>
+              <span className="header-nav-count">{closingAuctions.length}</span>
+            </button>
+            <div className="department-menu" ref={departmentMenuRef}>
+              <button
+                type="button"
+                className={
+                  'department-trigger' +
+                  (categoryFilter !== 'all' ? ' nav-active' : '')
+                }
+                aria-haspopup="true"
+                aria-expanded={departmentsOpen}
+                aria-controls="department-menu"
+                onClick={() => setDepartmentsOpen(open => !open)}
+              >
+                Departments <ChevronDown size={13} />
+              </button>
+              <div
+                className="department-popover"
+                id="department-menu"
+                role="menu"
+                aria-label="Departments"
+                hidden={!departmentsOpen}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => selectDepartment('all')}
+                >
+                  <span>All departments</span>
+                  <small>{liveAuctions.length} live</small>
+                </button>
+                {categories.length ? (
+                  categories.map(category => (
+                    <button
+                      key={category.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => selectDepartment(category.id)}
+                    >
+                      <span>{category.name}</span>
+                      <small>
+                        {liveAuctions.filter(
+                          item => item.categoryId === category.id
+                        ).length}{' '}
+                        live
+                      </small>
+                    </button>
+                  ))
+                ) : (
+                  <p role="status">No departments available.</p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              className={
+                'header-nav-action nav-link-with-count' +
+                (path === '/account' && accountTab === 'bids'
+                  ? ' nav-active'
+                  : '')
+              }
+              onClick={openMyBids}
+              aria-label={
+                user
+                  ? `My bids, ${myBidAuctionCount} auctions`
+                  : 'My bids, sign in to view'
+              }
+              aria-current={
+                path === '/account' && accountTab === 'bids' ? 'page' : undefined
+              }
+            >
+              <span>My Bids</span>
+              {user && (
+                <span className="header-nav-count">{myBidAuctionCount}</span>
+              )}
+            </button>
+            <a
+              className="mobile-nav-only"
+              href="#/sell"
+              onClick={() => go('/sell')}
+            >
+              Sell an item
             </a>
-            <a className={path === '/how-it-works' ? 'nav-active' : ''} href="#/how-it-works" aria-current={path === '/how-it-works' ? 'page' : undefined}>
+            <a
+              className="mobile-nav-only"
+              href="#/how-it-works"
+              onClick={() => go('/how-it-works')}
+            >
               How it works
             </a>
           </nav>
@@ -2210,14 +2735,26 @@ function App() {
                 </div>
               </>
             ) : (
-              <button
-                className="button button-primary button-signin"
-                onClick={() => void signIn()}
-                disabled={signInBusy}
-              >
-                Sign in
-                <ArrowUpRight size={15} />
-              </button>
+              <>
+                <button
+                  className="header-signin-link"
+                  onClick={() => void signIn()}
+                  disabled={signInBusy}
+                >
+                  Sign in
+                </button>
+                <button
+                  className="header-register-button"
+                  onClick={() => {
+                    setSignInError('');
+                    setSignInMode('signup');
+                    setSignInModalOpen(true);
+                  }}
+                  disabled={signInBusy}
+                >
+                  Register to bid
+                </button>
+              </>
             )}
             <button
               className="mobile-menu-button"
@@ -2238,134 +2775,132 @@ function App() {
             <section className="hero-section">
               <div className="hero-copy">
                 <div className="section-kicker">
-                  <span /> THE PHILIPPINE AUCTION MARKETPLACE
+                  <span /> TIMED AUCTIONS · OBJECTS WORTH THE WAIT
                 </div>
                 <h1>
-                  Find it.
+                  Every lot
                   <br />
-                  <em>Bid for it.</em>
-                  <br />
-                  Make it yours.
+                  has a <em>clock.</em>
                 </h1>
                 <p className="hero-description">
-                  A better way to discover one-of-a-kind finds. Browse local
-                  listings, follow every bid, and make your move before the
-                  clock runs out.
+                  Bid on watches, furniture, ceramics and art as the timer runs
+                  down. See where you stand on every lot, and make your move
+                  before the final second.
                 </p>
                 <div className="hero-actions">
                   <button
                     className="button button-primary button-large"
                     onClick={() => go('/explore')}
                   >
-                    Explore live auctions <ArrowUpRight size={17} />
+                    Browse live lots <ArrowUpRight size={17} />
                   </button>
                   <button
                     className="button button-quiet button-large"
-                    onClick={() => go('/how-it-works')}
+                    onClick={() => setHowItWorksModalOpen(true)}
                   >
                     How BidPH works <ArrowRight size={16} />
                   </button>
                 </div>
-                <div className="hero-footnote">
-                  <ShieldCheck size={16} /> Secure sign-in <span /> Transparent
-                  bid history <span /> 60s anti-snipe
-                </div>
-                <div className="hero-metrics-strip">
-                  <div>
-                    <strong>{auctions.length}</strong>
-                    <small>Live lots</small>
-                  </div>
-                  <div>
-                    <strong>
-                      {auctions.reduce((sum, item) => sum + item.bidCount, 0)}
-                    </strong>
-                    <small>Active bids</small>
-                  </div>
-                  <div>
-                    <strong>₱0</strong>
-                    <small>Platform wallet fees</small>
-                  </div>
-                </div>
-                {endingSoon[0] && (
-                  <button
-                    className="hero-live-ticker"
-                    onClick={() => go('/auction/' + endingSoon[0].id)}
-                  >
-                    <span className="live-dot" />
-                    <span className="hero-live-label">LIVE NOW</span>
-                    <strong>{endingSoon[0].title}</strong>
-                    <span className="hero-live-price">
-                      {money(endingSoon[0].currentBid)}
-                    </span>
-                    <Countdown endAt={endingSoon[0].endAt} />
-                    <ArrowUpRight size={14} />
-                  </button>
-                )}
               </div>
-              <div className="hero-art">
-                <Hero3D />
-                <div className="hero-status-badge hero-status-badge-top">
-                  <ShieldCheck size={13} /> Verified sellers
-                </div>
-                <div className="hero-status-badge hero-status-badge-side">
-                  <Activity size={13} /> Bidding live
-                </div>
-                {endingSoon[0] ? (
-                  <button
-                    className="hero-feature-card"
-                    onClick={() => go('/auction/' + endingSoon[0].id)}
-                    aria-label={'View live auction: ' + endingSoon[0].title}
-                  >
-                    <div className="hero-feature-topline">
-                      <span><span className="live-dot" /> Live auction</span>
-                      <ArrowUpRight size={16} />
+              <div className="hero-chronometer-card" id="featured-lot-card">
+                {featuredAuction ? (
+                  <>
+                    <div className="hero-card-header">
+                      <span className="hero-card-live">
+                        <span /> LOT #{featuredAuction.id.slice(-3).toUpperCase()} ·{' '}
+                        {featuredAuction.endAt &&
+                        featuredAuction.endAt - Date.now() < 300000
+                          ? 'CLOSING SOON'
+                          : 'LIVE TIMED'}
+                      </span>
+                      <div className="hero-lot-switcher" role="tablist" aria-label="Featured live lots">
+                        {endingSoon.slice(0, 3).map((item, index) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={heroFeaturedIndex === index}
+                            className={heroFeaturedIndex === index ? 'active' : ''}
+                            onClick={() => setHeroFeaturedIndex(index)}
+                          >
+                            {item.id.slice(-3).toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="hero-feature-media">
-                      {endingSoon[0].images?.[0] ? (
-                        <img src={endingSoon[0].images[0]} alt="" />
-                      ) : (
-                        <div className="hero-feature-placeholder">
-                          <Gavel size={58} strokeWidth={1.2} />
+                    <div className="hero-card-body">
+                      <div className="hero-dial-row">
+                        <div className="hero-dial" aria-label="Auction countdown clock">
+                          <svg viewBox="0 0 200 200" role="img">
+                            <circle cx="100" cy="100" r="94" fill="#f3f2ee" stroke="#161513" strokeWidth="3" />
+                            <circle cx="100" cy="100" r="85" fill="none" stroke="#161513" strokeOpacity=".14" />
+                            <g className="hero-dial-ticks">
+                              {Array.from({ length: 60 }, (_, index) => (
+                                <line
+                                  key={index}
+                                  x1="100"
+                                  y1={index % 5 === 0 ? '14' : '16'}
+                                  x2="100"
+                                  y2={index % 5 === 0 ? '22' : '20'}
+                                  stroke={index % 5 === 0 ? '#161513' : '#737069'}
+                                  strokeWidth={index % 5 === 0 ? '1.8' : '1'}
+                                  transform={`rotate(${index * 6} 100 100)`}
+                                />
+                              ))}
+                            </g>
+                            <text x="100" y="84" textAnchor="middle" className="hero-dial-label">REMAINING</text>
+                            <text x="100" y="112" textAnchor="middle" className="hero-dial-time">
+                              {featuredRemainingLabel}
+                            </text>
+                            <text x="100" y="132" textAnchor="middle" className="hero-dial-anti">60s ANTI-SNIPE</text>
+                          </svg>
                         </div>
-                      )}
-                    </div>
-                    <div className="hero-feature-info">
-                      <div>
-                        <small>Current bid</small>
-                        <strong>{money(endingSoon[0].currentBid)}</strong>
+                        <div className="hero-lot-meta">
+                          <span>{featuredAuction.categoryName}</span>
+                          <h2>{featuredAuction.title}</h2>
+                          <p>{featuredAuction.description.split('.')[0]}.</p>
+                          <div className="hero-bidder-status">
+                            <span>{featuredAuction.bidCount} bids placed</span>
+                          </div>
+                        </div>
                       </div>
-                      <div>
-                        <small>Ends in</small>
-                        <strong><Countdown endAt={endingSoon[0].endAt} /></strong>
+                      <div className="hero-card-divider" />
+                      <div className="hero-bid-row">
+                        <div>
+                          <small>Current high bid</small>
+                          <strong>{money(featuredAuction.currentBid)}</strong>
+                          {featuredAuction.highestBidderName && (
+                            <span>by {featuredAuction.highestBidderName}</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => go('/auction/' + featuredAuction.id)}
+                        >
+                          View lot <ArrowUpRight size={15} />
+                        </button>
                       </div>
                     </div>
-                    <h3>{endingSoon[0].title}</h3>
-                  </button>
+                    <div className="hero-card-footer">
+                      <span>{featuredAuction.bidCount} accepted bids · Live sync</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleWatch(featuredAuction.id)}
+                      >
+                        {watchIds.includes(featuredAuction.id) ? '★ Watching' : '☆ Watch lot'}
+                      </button>
+                    </div>
+                  </>
                 ) : (
-                  <div className="hero-feature-card hero-feature-card-empty">
-                    <div className="hero-feature-topline">
-                      <span><span className="live-dot" /> Live auction</span>
-                      <ArrowUpRight size={16} />
-                    </div>
-                    <div className="hero-feature-media">
-                      <div className="hero-feature-placeholder">
-                        <Gavel size={58} strokeWidth={1.2} />
-                      </div>
-                    </div>
-                    <div className="hero-feature-info">
-                      <div><small>Marketplace</small><strong>Good finds</strong></div>
-                      <div><small>Available</small><strong>Now</strong></div>
-                    </div>
-                    <h3>Discover something worth bidding on</h3>
+                  <div className="hero-feature-card-empty">
+                    <Gavel size={30} />
+                    <h2>No live auctions</h2>
+                    <p>Browse upcoming and recently completed listings.</p>
+                    <button className="button button-primary" onClick={() => go('/explore')}>
+                      Browse marketplace
+                    </button>
                   </div>
                 )}
-                <div className="hero-floating-note">
-                  <Zap size={14} fill="currentColor" /> Every bid counts
-                </div>
-                <div className="hero-art-caption">
-                  A LOCAL MARKET.
-                  <br />A LITTLE MORE EXCITING.
-                </div>
               </div>
             </section>
 
@@ -2654,6 +3189,25 @@ function App() {
               >
                 <Timer size={13} /> Ending &lt; 24h
               </button>
+              <button
+                className={
+                  exploreQuickFilter === 'closing-15m'
+                    ? 'filter-chip active'
+                    : 'filter-chip'
+                }
+                onClick={() =>
+                  setExploreQuickFilter(current =>
+                    current === 'closing-15m' ? 'all' : 'closing-15m'
+                  )
+                }
+              >
+                <Clock3 size={13} /> Closing &lt; 15m
+                {closingAuctions.length > 0 && (
+                  <span className="filter-chip-count">
+                    {closingAuctions.length}
+                  </span>
+                )}
+              </button>
               {user && (
                 <button
                   className={
@@ -2678,7 +3232,10 @@ function App() {
                       ? 'filter-chip active'
                       : 'filter-chip'
                   }
-                  onClick={() => setCategoryFilter(category.id)}
+                  onClick={() => {
+                    setCategoryFilter(category.id);
+                    setExploreQuickFilter('all');
+                  }}
                 >
                   {category.name}
                 </button>
@@ -2692,6 +3249,9 @@ function App() {
                     Boolean(item.endAt) &&
                     (item.endAt as number) - Date.now() <= 86_400_000
                   );
+                }
+                if (exploreQuickFilter === 'closing-15m') {
+                  return isClosingWithin15Minutes(item.endAt, heroNow);
                 }
                 if (exploreQuickFilter === 'my-bids') {
                   return myBidIds.has(item.id);
@@ -2891,7 +3451,7 @@ function App() {
                         </span>
                         <span className="live-state">
                           <span className="live-dot" />{' '}
-                          {currentAuction.status === 'active'
+                          {currentAuction.status === 'active' && !effectiveAuctionEnded
                             ? liveReady
                               ? 'LIVE UPDATES ON'
                               : 'LIVE AUCTION'
@@ -2901,18 +3461,27 @@ function App() {
                       <strong className="detail-current-bid">
                         {money(currentAuction.currentBid)}
                       </strong>
-                      {isHighestBidder && currentAuction.status === 'active' && (
-                        <span className="bidder-state winning">
-                          <Trophy size={13} /> You're the highest bidder
-                        </span>
-                      )}
-                      {!isHighestBidder &&
-                        hasBidOnCurrent &&
-                        currentAuction.status === 'active' && (
-                          <span className="bidder-state outbid">
-                            <AlertTriangle size={13} /> You've been outbid
-                          </span>
+                      <div className="bid-state-banner" role="status" aria-live="polite">
+                        {effectiveAuctionEnded ? (
+                          <><Clock3 size={13} /> This auction has ended</>
+                        ) : currentAuction.status === 'pending' ? (
+                          <><Clock3 size={13} /> This auction is awaiting approval</>
+                        ) : currentAuction.status === 'removed' ? (
+                          <><AlertTriangle size={13} /> This listing has been removed</>
+                        ) : currentAuction.status === 'rejected' ? (
+                          <><AlertTriangle size={13} /> This listing was not approved</>
+                        ) : currentAuction.sellerId === user?.userId ? (
+                          <><Store size={13} /> This is your own listing</>
+                        ) : isHighestBidder ? (
+                          <><Trophy size={13} /> You are the highest bidder</>
+                        ) : hasBidOnCurrent ? (
+                          <><AlertTriangle size={13} /> You have been outbid</>
+                        ) : !user ? (
+                          <><User size={13} /> Sign in to bid</>
+                        ) : (
+                          <><Gavel size={13} /> No competing bid can be assumed</>
                         )}
+                      </div>
                       {liveBidNotice && (
                         <div className="live-bid-flash" role="status">
                           <Zap size={13} /> New bid of{' '}
@@ -2949,7 +3518,7 @@ function App() {
                         </strong>
                       </div>
                     </div>
-                    {currentAuction.status === 'active' && (
+                    {currentAuction.status === 'active' && !effectiveAuctionEnded && (
                       <div className="bid-box">
                         <div className="bid-box-heading">
                           <div>
@@ -3076,11 +3645,18 @@ function App() {
                                     <div className="peso-input">
                                       <span>₱</span>
                                       <input
-                                        type="number"
-                                        min={minimum}
-                                        step="1"
-                                        max="1000000000"
+                                        id="bid-amount"
+                                        type="text"
+                                        inputMode="numeric"
+                                        autoComplete="off"
                                         value={bidAmount}
+                                        aria-describedby="bid-minimum-hint"
+                                        aria-invalid={
+                                          Boolean(bidAmount) &&
+                                          (!Number.isSafeInteger(Number(bidAmount)) ||
+                                            Number(bidAmount) < minimum ||
+                                            Number(bidAmount) > 1000000000)
+                                        }
                                         onChange={event =>
                                           setBidAmount(event.target.value)
                                         }
@@ -3119,6 +3695,14 @@ function App() {
                                         : 'Place bid'}
                                     </button>
                                   </div>
+                                  <p id="bid-minimum-hint" className="bid-validation-hint">
+                                    Minimum next bid: {money(minimum)} in whole pesos.
+                                  </p>
+                                  {bidError && (
+                                    <p className="bid-validation-error" role="alert" aria-live="assertive">
+                                      {bidError}
+                                    </p>
+                                  )}
                                   {bidAmount &&
                                     Number(bidAmount) < minimum && (
                                       <p className="bid-validation-error">
@@ -3216,7 +3800,8 @@ function App() {
                       {isDemoMode &&
                         user &&
                         currentAuction.sellerId === user.userId &&
-                        currentAuction.status === 'active' && (
+                        currentAuction.status === 'active' &&
+                        !effectiveAuctionEnded && (
                           <button
                             className="button button-outline"
                             onClick={() => void closeAuctionNow(currentAuction.id)}
@@ -3251,6 +3836,12 @@ function App() {
                       {currentAuction.description}
                     </p>
                     <div className="spec-grid">
+                      {currentAuction.condition && (
+                        <div>
+                          <small>Condition</small>
+                          <strong>{currentAuction.condition}</strong>
+                        </div>
+                      )}
                       <div>
                         <small>Starting bid</small>
                         <strong>{money(currentAuction.startingBid)}</strong>
@@ -3749,6 +4340,26 @@ function App() {
                         }
                       />
                     </label>
+                    <label className="field-label">
+                      Condition
+                      <select
+                        value={editForm.condition}
+                        onChange={event =>
+                          setEditForm(current => ({
+                            ...current,
+                            condition: event.target.value,
+                          }))
+                        }
+                      >
+                        <option value="">Choose condition</option>
+                        <option value="New">New</option>
+                        <option value="Like new">Like new</option>
+                        <option value="Excellent">Excellent</option>
+                        <option value="Good">Good</option>
+                        <option value="Fair">Fair</option>
+                        <option value="For parts">For parts</option>
+                      </select>
+                    </label>
                     <div className="field-label">
                       Product photos{' '}
                       <span className="field-hint">
@@ -3964,6 +4575,26 @@ function App() {
                       }
                       placeholder="Describe condition, inclusions, defects, pickup or shipping details…"
                     />
+                  </label>
+                  <label className="field-label">
+                    Condition
+                    <select
+                      value={form.condition}
+                      onChange={event =>
+                        setForm(current => ({
+                          ...current,
+                          condition: event.target.value,
+                        }))
+                      }
+                    >
+                      <option value="">Choose condition</option>
+                      <option value="New">New</option>
+                      <option value="Like new">Like new</option>
+                      <option value="Excellent">Excellent</option>
+                      <option value="Good">Good</option>
+                      <option value="Fair">Fair</option>
+                      <option value="For parts">For parts</option>
+                    </select>
                   </label>
                   <label className="field-label">
                     Category
@@ -5983,29 +6614,234 @@ function App() {
         </div>
       )}
 
+      {howItWorksModalOpen && (
+        <div
+          className="how-modal-overlay"
+          onMouseDown={event => {
+            signinBackdropPressRef.current =
+              event.target === event.currentTarget;
+          }}
+          onMouseUp={event => {
+            if (
+              signinBackdropPressRef.current &&
+              event.target === event.currentTarget
+            ) {
+              setHowItWorksModalOpen(false);
+            }
+            signinBackdropPressRef.current = false;
+          }}
+        >
+          <div
+            ref={howItWorksDialogRef}
+            className="how-modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="how-modal-title"
+            onMouseDown={event => event.stopPropagation()}
+          >
+            <header className="how-modal-header">
+              <div>
+                <span className="how-modal-kicker">A CLEAR WAY TO BID</span>
+                <h2 id="how-modal-title">How BidPH works</h2>
+                <p>Four simple steps from finding a lot to a fair close.</p>
+              </div>
+              <button
+                type="button"
+                className="how-modal-close"
+                aria-label="Close how bidding works"
+                onClick={() => setHowItWorksModalOpen(false)}
+              >
+                <X size={19} />
+              </button>
+            </header>
+            <div className="how-modal-steps">
+              <section className="how-modal-step">
+                <div className="how-modal-step-icon">
+                  <Search size={19} />
+                </div>
+                <div>
+                  <span>01</span>
+                  <h3>Discover</h3>
+                  <p>
+                    Browse active listings, inspect the photos and description,
+                    and review the seller&apos;s profile before bidding.
+                  </p>
+                </div>
+              </section>
+              <section className="how-modal-step">
+                <div className="how-modal-step-icon">
+                  <Heart size={19} />
+                </div>
+                <div>
+                  <span>02</span>
+                  <h3>Keep watch</h3>
+                  <p>
+                    Save listings to your watchlist and follow the current bid,
+                    accepted bid history and actual closing time.
+                  </p>
+                </div>
+              </section>
+              <section className="how-modal-step">
+                <div className="how-modal-step-icon">
+                  <Gavel size={19} />
+                </div>
+                <div>
+                  <span>03</span>
+                  <h3>Make a bid</h3>
+                  <p>
+                    Choose a quick increment or enter your own amount. The
+                    server checks the live price and minimum increment before
+                    accepting it.
+                  </p>
+                </div>
+              </section>
+              <section className="how-modal-step">
+                <div className="how-modal-step-icon">
+                  <CheckCircle2 size={19} />
+                </div>
+                <div>
+                  <span>04</span>
+                  <h3>Close fairly</h3>
+                  <p>
+                    When the clock reaches zero, the highest accepted bidder is
+                    recorded as the winner. No wallet or in-app payment is
+                    collected.
+                  </p>
+                </div>
+              </section>
+            </div>
+            <div className="how-modal-note">
+              <ShieldCheck size={18} />
+              <p>
+                Buyers and sellers coordinate payment and handover directly.
+                BidPH records auction activity, not money transfers or escrow.
+              </p>
+            </div>
+            <footer className="how-modal-actions">
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={() => {
+                  setHowItWorksModalOpen(false);
+                  setSignInMode('signup');
+                  setSignInModalOpen(true);
+                }}
+              >
+                Create an account <ArrowRight size={16} />
+              </button>
+              <button
+                type="button"
+                className="button button-quiet"
+                onClick={() => setHowItWorksModalOpen(false)}
+              >
+                Maybe later
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
       {signInModalOpen && (
         <div
           className="signin-overlay"
           role="dialog"
           aria-modal="true"
           aria-labelledby="signin-modal-title"
-          onMouseDown={() => !signInBusy && setSignInModalOpen(false)}
+          onMouseDown={event => {
+            signinBackdropPressRef.current =
+              event.target === event.currentTarget;
+          }}
+          onMouseUp={event => {
+            if (
+              !signInBusy &&
+              signinBackdropPressRef.current &&
+              event.target === event.currentTarget
+            ) {
+              setSignInModalOpen(false);
+            }
+            signinBackdropPressRef.current = false;
+          }}
         >
           <div
+            ref={signInDialogRef}
             className="signin-dialog"
             onMouseDown={event => event.stopPropagation()}
           >
-            <div className="signin-modal-head">
-              <div>
-                <div className="signin-brand-row">
-                  <span className="brand-mark brand-mark-sm">
-                    <Gavel size={15} strokeWidth={2.5} />
+            <aside className="signin-editorial-panel">
+              <div className="signin-editorial-brand">
+                <span className="brand-mark brand-mark-sm">
+                  <Clock3 size={15} strokeWidth={2.5} />
+                </span>
+                <span className="brand-word brand-word-sm">
+                  bid<span>ph</span>
+                  <i>.</i>
+                </span>
+                <span className="signin-editorial-label">PHILIPPINE AUCTIONS</span>
+              </div>
+
+              <div className="signin-editorial-intro">
+                <h3>
+                  Bid with care,
+                  <br />
+                  <em>down to the final second.</em>
+                </h3>
+                <p>
+                  Follow real listings, clear bid history, and closing times
+                  before you make your move.
+                </p>
+              </div>
+
+              {featuredAuction ? (
+                <div className="signin-preview-card">
+                  <div className="signin-preview-top">
+                    <span><i /> LIVE LOT</span>
+                    <span>{featuredRemainingLabel}</span>
+                  </div>
+                  {featuredAuction.images?.[0] ? (
+                    <img
+                      className="signin-preview-image"
+                      src={featuredAuction.images[0]}
+                      alt={featuredAuction.title}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  ) : (
+                    <div className="signin-preview-image signin-preview-placeholder">
+                      <Gavel size={24} strokeWidth={1.5} />
+                    </div>
+                  )}
+                  <span className="signin-preview-category">
+                    {featuredAuction.categoryName}
                   </span>
-                  <span className="brand-word brand-word-sm">
-                    bid<span>ph</span>
-                    <i>.</i>
+                  <strong className="signin-preview-title">
+                    {featuredAuction.title}
+                  </strong>
+                  <div className="signin-preview-bid">
+                    <span>Current high bid</span>
+                    <strong>{money(featuredAuction.currentBid)}</strong>
+                  </div>
+                  <span className="signin-preview-count">
+                    {featuredAuction.bidCount} accepted bids
                   </span>
                 </div>
+              ) : (
+                <div className="signin-preview-empty">
+                  <Gavel size={22} strokeWidth={1.5} />
+                  <strong>No live lots right now</strong>
+                  <span>Explore the marketplace for upcoming listings.</span>
+                </div>
+              )}
+
+              <div className="signin-editorial-points">
+                <span><CheckCircle2 size={15} /> Transparent bid history</span>
+                <span><Timer size={15} /> 60-second anti-snipe protection</span>
+                <span><ShieldCheck size={15} /> Arrange payment directly</span>
+              </div>
+            </aside>
+
+            <div className="signin-form-panel">
+            <div className="signin-modal-head">
+              <div>
                 <h2 id="signin-modal-title">
                   {signInMode === 'signup'
                     ? 'Create your BidPH account'
@@ -6036,6 +6872,9 @@ function App() {
                 onClick={() => {
                   setSignInMode('signin');
                   setSignInError('');
+                  setSignInFieldErrors({});
+                  setSignInNotice('');
+                  setSignInView('form');
                 }}
               >
                 Sign in
@@ -6048,6 +6887,9 @@ function App() {
                 onClick={() => {
                   setSignInMode('signup');
                   setSignInError('');
+                  setSignInFieldErrors({});
+                  setSignInNotice('');
+                  setSignInView('form');
                 }}
               >
                 Create account
@@ -6091,101 +6933,207 @@ function App() {
               <span>or continue with email</span>
             </div>
 
-            <form
-              className="signin-email-form"
-              onSubmit={event => {
+            {signInView === 'confirmation' ? (
+              <div className="signin-confirmation" role="status" aria-live="polite">
+                <span className="signin-confirmation-icon"><Mail size={22} /></span>
+                <h3>Check your email</h3>
+                <p>{signInNotice}</p>
+                <button type="button" className="button button-outline" onClick={() => {
+                  setSignInView('form');
+                  setSignInMode('signin');
+                  setSignInNotice('');
+                }}>
+                  Back to sign in
+                </button>
+              </div>
+            ) : signInView === 'password-update' ? (
+              <form className="signin-email-form" onSubmit={event => {
+                event.preventDefault();
+                if (signInPassword.length < 6) {
+                  setSignInFieldErrors({ password: 'Password must be at least 6 characters.' });
+                  return;
+                }
+                setSignInFieldErrors({});
+                void completeModalSignIn({ action: 'recovery', password: signInPassword });
+              }}>
+                <h3>Choose a new password</h3>
+                <label htmlFor="signin-new-password">New password
+                  <input id="signin-new-password" type="password" autoComplete="new-password"
+                    value={signInPassword} onChange={event => setSignInPassword(event.target.value)}
+                    aria-invalid={Boolean(signInFieldErrors.password)}
+                    aria-describedby={signInFieldErrors.password ? 'signin-new-password-error' : undefined}
+                    required />
+                  {signInFieldErrors.password && <span id="signin-new-password-error" className="field-error" role="alert">{signInFieldErrors.password}</span>}
+                </label>
+                <button type="submit" className="button button-primary button-large" disabled={signInBusy}>
+                  {signInBusy ? 'Updating…' : 'Update password'}
+                </button>
+              </form>
+            ) : signInView === 'recovery' ? (
+              <div className="signin-recovery" aria-live="polite">
+                <button type="button" className="button button-quiet signin-back-button" onClick={() => setSignInView('form')}>
+                  <ArrowLeft size={14} /> Back to sign in
+                </button>
+                {signInNotice ? (
+                  <>
+                    <div className="signin-success" role="status">
+                      <CheckCircle2 size={18} />
+                      <div><strong>Reset email sent</strong><p>{signInNotice}</p></div>
+                    </div>
+                    <button type="button" className="button button-primary button-large" onClick={() => {
+                      setSignInPassword('');
+                      setSignInView('password-update');
+                    }}>
+                      Set new password
+                    </button>
+                  </>
+                ) : (
+                  <form className="signin-email-form" onSubmit={event => {
+                    event.preventDefault();
+                    const email = signInEmail.trim();
+                    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                      setSignInFieldErrors({ email: 'Enter a valid email address.' });
+                      setSignInError('Please correct the email address.');
+                      return;
+                    }
+                    setSignInFieldErrors({});
+                    setSignInError('');
+                    void completeModalSignIn({ action: 'recovery', email });
+                  }}>
+                    <label htmlFor="signin-recovery-email">
+                      Email address
+                      <input id="signin-recovery-email" type="email" autoComplete="email" value={signInEmail}
+                        aria-invalid={Boolean(signInFieldErrors.email)}
+                        aria-describedby={signInFieldErrors.email ? 'signin-recovery-email-error' : undefined}
+                        onChange={event => setSignInEmail(event.target.value)} placeholder="you@example.com" required />
+                    </label>
+                    {signInFieldErrors.email && <p id="signin-recovery-email-error" className="field-error" role="alert">{signInFieldErrors.email}</p>}
+                    {signInError && <p className="onboarding-error" role="alert">{signInError}</p>}
+                    <button type="submit" className="button button-primary button-large" disabled={signInBusy}>
+                      {signInBusy ? 'Sending…' : 'Send reset link'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <form className="signin-email-form" onSubmit={event => {
                 event.preventDefault();
                 const email = signInEmail.trim();
-                if (!email || !email.includes('@')) {
-                  setSignInError('Please enter a valid email address.');
+                const errors: Record<string, string> = {};
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = 'Enter a valid email address.';
+                if (signInMode === 'signup' && signInName.trim().length < 2) errors.name = 'Enter your full name.';
+                if (signInEmailMode === 'password' && signInPassword.length < 6) errors.password = 'Password must be at least 6 characters.';
+                if (signInMode === 'signup' && signInPasswordConfirm !== signInPassword) errors.confirmPassword = 'Passwords do not match.';
+                setSignInFieldErrors(errors);
+                if (Object.keys(errors).length) {
+                  setSignInError('Please correct the highlighted fields.');
                   return;
                 }
-                if (signInMode === 'signup' && signInName.trim().length < 2) {
-                  setSignInError('Please enter your full name (at least 2 characters).');
+                setSignInError('');
+                if (signInEmailMode === 'link') {
+                  void completeModalSignIn({
+                    provider: 'email',
+                    email,
+                    name: signInName.trim() || email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+                    accountType: signInMode === 'signup' ? signInRole : undefined,
+                  });
                   return;
                 }
-                const derivedName =
-                  signInName.trim() ||
-                  email
-                    .split('@')[0]
-                    .replace(/[._-]+/g, ' ')
-                    .replace(/\b\w/g, c => c.toUpperCase());
                 void completeModalSignIn({
-                  provider: 'email',
+                  action: signInMode === 'signup' ? 'password-signup' : 'password-signin',
                   email,
-                  name: derivedName,
+                  password: signInPassword,
+                  name: signInName.trim() || email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
                   accountType: signInMode === 'signup' ? signInRole : undefined,
-                  userId:
-                    signInMode === 'signup'
-                      ? 'user-' +
-                        email
-                          .toLowerCase()
-                          .replace(/[^a-z0-9]/g, '-')
-                          .slice(0, 24)
-                      : undefined,
                 });
-              }}
-            >
-              {signInMode === 'signup' && (
-                <label>
-                  Full name
-                  <input
-                    type="text"
-                    value={signInName}
-                    onChange={event => setSignInName(event.target.value)}
-                    placeholder="e.g. Carlo Mendoza"
-                    required
-                  />
+              }}>
+                {signInMode === 'signup' && (
+                  <label htmlFor="signin-name">Full name
+                    <input id="signin-name" type="text" autoComplete="name" value={signInName}
+                      aria-invalid={Boolean(signInFieldErrors.name)} aria-describedby={signInFieldErrors.name ? 'signin-name-error' : undefined}
+                      onChange={event => setSignInName(event.target.value)} placeholder="e.g. Carlo Mendoza" required />
+                    {signInFieldErrors.name && <span id="signin-name-error" className="field-error" role="alert">{signInFieldErrors.name}</span>}
+                  </label>
+                )}
+                <label htmlFor="signin-email">Email address
+                  <input id="signin-email" type="email" autoComplete="email" value={signInEmail}
+                    aria-invalid={Boolean(signInFieldErrors.email)} aria-describedby={signInFieldErrors.email ? 'signin-email-error' : undefined}
+                    onChange={event => setSignInEmail(event.target.value)} placeholder="you@example.com" required />
+                  {signInFieldErrors.email && <span id="signin-email-error" className="field-error" role="alert">{signInFieldErrors.email}</span>}
                 </label>
-              )}
-              <label>
-                Email address
-                <input
-                  type="email"
-                  value={signInEmail}
-                  onChange={event => setSignInEmail(event.target.value)}
-                  placeholder="you@example.com"
-                  required
-                />
-              </label>
-              {signInMode === 'signup' && (
-                <div className="signin-role-picker">
-                  <span>I want to</span>
-                  <div className="signin-role-pills">
-                    <button
-                      type="button"
-                      className={signInRole === 'buyer' ? 'selected' : ''}
-                      onClick={() => setSignInRole('buyer')}
-                    >
-                      Bid & buy
-                    </button>
-                    <button
-                      type="button"
-                      className={signInRole === 'seller' ? 'selected' : ''}
-                      onClick={() => setSignInRole('seller')}
-                    >
-                      Sell & list items
-                    </button>
+                {signInEmailMode === 'password' && (
+                  <>
+                    <label htmlFor="signin-password">Password
+                      <div className="signin-password-input">
+                        <input id="signin-password" type={showSignInPassword ? 'text' : 'password'}
+                          autoComplete={signInMode === 'signup' ? 'new-password' : 'current-password'}
+                          value={signInPassword}
+                          aria-invalid={Boolean(signInFieldErrors.password)} aria-describedby={signInFieldErrors.password ? 'signin-password-error' : undefined}
+                          onChange={event => setSignInPassword(event.target.value)} placeholder="At least 6 characters" required />
+                        <button type="button" onClick={() => setShowSignInPassword(value => !value)}
+                          aria-label={showSignInPassword ? 'Hide password' : 'Show password'} aria-pressed={showSignInPassword}>
+                          {showSignInPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                        </button>
+                      </div>
+                      {signInFieldErrors.password && <span id="signin-password-error" className="field-error" role="alert">{signInFieldErrors.password}</span>}
+                    </label>
+                    {signInMode === 'signin' && (
+                      <button type="button" className="signin-forgot" onClick={() => {
+                        setSignInView('recovery');
+                        setSignInNotice('');
+                        setSignInFieldErrors({});
+                        setSignInError('');
+                      }}>
+                        Forgot password?
+                      </button>
+                    )}
+                    {signInMode === 'signup' && (
+                      <label htmlFor="signin-password-confirm">Confirm password
+                        <input id="signin-password-confirm" type={showSignInPassword ? 'text' : 'password'} autoComplete="new-password"
+                          value={signInPasswordConfirm}
+                          aria-invalid={Boolean(signInFieldErrors.confirmPassword)} aria-describedby={signInFieldErrors.confirmPassword ? 'signin-confirm-error' : undefined}
+                          onChange={event => setSignInPasswordConfirm(event.target.value)} required />
+                        {signInFieldErrors.confirmPassword && <span id="signin-confirm-error" className="field-error" role="alert">{signInFieldErrors.confirmPassword}</span>}
+                      </label>
+                    )}
+                  </>
+                )}
+
+                {signInMode === 'signup' && (
+                  <div className="signin-role-picker">
+                    <span>I want to</span>
+                    <div className="signin-role-pills">
+                      <button type="button" className={signInRole === 'buyer' ? 'selected' : ''} onClick={() => setSignInRole('buyer')}>
+                        Bid & buy
+                      </button>
+                      <button type="button" className={signInRole === 'seller' ? 'selected' : ''} onClick={() => setSignInRole('seller')}>
+                        Sell & list items
+                      </button>
+                    </div>
                   </div>
+                )}
+                <div className="signin-email-modes" aria-label="Email sign-in method">
+                  <button type="button" className={signInEmailMode === 'password' ? 'active' : ''} onClick={() => setSignInEmailMode('password')}>
+                    Password
+                  </button>
+                  <button type="button" className={signInEmailMode === 'link' ? 'active' : ''} onClick={() => setSignInEmailMode('link')}>
+                    Email link
+                  </button>
                 </div>
-              )}
-              {signInError && <p className="onboarding-error">{signInError}</p>}
-              {signInNotice && (
-                <p className="bid-hint bid-hint-leading">{signInNotice}</p>
-              )}
-              <button
-                type="submit"
-                className="button button-primary button-large"
-                disabled={signInBusy}
-              >
-                <Mail size={16} />
-                {signInBusy
-                  ? 'Sending link…'
-                  : signInMode === 'signup'
-                  ? 'Create account with email'
-                  : 'Send sign-in link'}
-              </button>
-            </form>
+                {signInError && (
+                  <p className="onboarding-error" role="alert" aria-live="assertive">{signInError}</p>
+                )}
+                {signInNotice && <p className="bid-hint bid-hint-leading" role="status">{signInNotice}</p>}
+                <button type="submit" className="button button-primary button-large" disabled={signInBusy}>
+                  <Mail size={16} />
+                  {signInBusy
+                    ? 'Please wait…'
+                    : signInEmailMode === 'link'
+                      ? signInMode === 'signup' ? 'Create account with email link' : 'Send sign-in link'
+                      : signInMode === 'signup' ? 'Create account' : 'Sign in'}
+                </button>
+              </form>
+            )}
 
             <div className="signin-trust-foot">
               <span><ShieldCheck size={13} /> Google OAuth &amp; Magic Link</span>
@@ -6244,6 +7192,7 @@ function App() {
                 </div>
               </div>
             )}
+            </div>
           </div>
         </div>
       )}

@@ -13,13 +13,11 @@
     "@supabase/supabase-js": "^2.119.2",
     "lucide-react": "^0.469.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "three": "^0.187.0"
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.0.0",
     "autoprefixer": "^10.4.0",
     "postcss": "^8.4.0",

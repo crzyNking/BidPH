@@ -23,9 +23,17 @@ declare module '@appdeploy/client' {
   export const auth: {
     getUser(): Promise<AppDeployUser | null>;
     signInWithRedirect(options?: Record<string, any>): Promise<void>;
+    signInWithPassword(email: string, password: string): Promise<void>;
+    signUpWithPassword(
+      email: string,
+      password: string,
+      metadata?: Record<string, unknown>
+    ): Promise<{ needsEmailConfirmation: boolean }>;
+    resetPasswordForEmail(email: string, redirectTo: string): Promise<void>;
+    updatePassword(password: string): Promise<void>;
     signOut(): Promise<void>;
     onAuthStateChanged(
-      callback: (user: AppDeployUser | null) => void
+      callback: (user: AppDeployUser | null, event?: string) => void
     ): () => void;
   };
 

@@ -73,6 +73,7 @@ create table if not exists public.auctions (
   description text not null,
   category_id text not null references public.categories(id),
   category_name text not null,
+  condition text,
   images text[] not null default '{}',
   image_paths text[] not null default '{}',
   seller_id uuid not null references public.profiles(id) on delete cascade,
@@ -92,6 +93,10 @@ create table if not exists public.auctions (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Add this column for deployments that predate structured listing conditions.
+alter table public.auctions
+  add column if not exists condition text;
 
 -- 5. Bids
 create table if not exists public.bids (
@@ -203,6 +208,19 @@ begin
   end if;
   if v_auction.seller_id = v_user_id then
     raise exception 'sellers_cannot_bid_on_own_listings';
+  end if;
+  if v_auction.status = 'active' and v_auction.end_at is not null and v_auction.end_at <= v_now then
+    update public.auctions
+    set
+      status = 'ended',
+      winner_id = v_auction.highest_bidder_id,
+      winner_name = v_auction.highest_bidder_name,
+      updated_at = v_now
+    where id = v_auction.id;
+    return jsonb_build_object(
+      'ok', false,
+      'error', 'auction_is_not_live'
+    );
   end if;
   if v_auction.status <> 'active' or v_auction.end_at is null or v_auction.end_at <= v_now then
     raise exception 'auction_is_not_live';
